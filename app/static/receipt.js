@@ -69,4 +69,136 @@ async function uploadFile(kind, file) {
 document.getElementById("plFile").addEventListener("change", (e) => { uploadFile("PACKING_LIST", e.target.files[0]); e.target.value = ""; });
 document.getElementById("bolFile").addEventListener("change", (e) => { uploadFile("BOL", e.target.files[0]); e.target.value = ""; });
 
+// ---------------------------------------------------------------- 3. Box scan: LPN -> photo or manual -> rows -> confirm
+let box = null;   // { lpn, method, image_data, vision_result }
+
+function showStep(name) {
+  ["scanStep", "methodStep", "linesStep"].forEach(id => { document.getElementById(id).hidden = id !== name; });
+  if (name === "scanStep") document.getElementById("lpnInput").focus();
+}
+
+function lineRow(v) {
+  const row = el("div", "grid grid-cols-12 gap-2 items-center bg-slate-950 border border-slate-800 rounded-xl p-2 line-row");
+  [["style", "Style", "col-span-12 sm:col-span-4"], ["color", "Color", "col-span-5 sm:col-span-3"],
+   ["size", "Size", "col-span-3 sm:col-span-2"]].forEach(([k, ph, cls]) => {
+    const i = el("input", `${cls} bg-slate-900 border border-slate-700 rounded-lg px-2 py-3 text-base uppercase line-${k}`);
+    i.placeholder = ph;
+    i.value = (v && v[k]) || "";
+    row.appendChild(i);
+  });
+  const q = el("input", "col-span-3 sm:col-span-2 bg-slate-900 border border-slate-700 rounded-lg px-2 py-3 text-base text-right line-qty");
+  q.placeholder = "Qty";
+  q.inputMode = "numeric";
+  q.value = (v && v.qty) || "";
+  row.appendChild(q);
+  const rm = el("button", "col-span-1 text-red-300 text-xl font-black", "×");
+  rm.type = "button";
+  rm.title = "Remove this row";
+  rm.addEventListener("click", () => row.remove());
+  row.appendChild(rm);
+  return row;
+}
+
+function openLines(rows, note) {
+  document.getElementById("linesLpn").textContent = box.lpn;
+  document.getElementById("photoNote").textContent = note || "";
+  const prev = document.getElementById("photoPreview");
+  prev.hidden = !box.image_data;
+  if (box.image_data) prev.src = box.image_data;
+  const holder = document.getElementById("lineRows");
+  holder.textContent = "";
+  (rows && rows.length ? rows : [{}]).forEach(r => holder.appendChild(lineRow(r)));
+  showStep("linesStep");
+}
+
+// Shrink a camera photo before upload (iPad photos are several MB): longest side 2000 px, JPEG.
+async function photoDataUrl(file) {
+  const raw = await readFileAsDataUrl(file);
+  const img = await new Promise((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = reject; i.src = raw; });
+  const scale = Math.min(1, 2000 / Math.max(img.width, img.height));
+  if (scale === 1 && file.size < 1500000) return raw;
+  const c = document.createElement("canvas");
+  c.width = Math.round(img.width * scale);
+  c.height = Math.round(img.height * scale);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.85);
+}
+
+async function onLpn(raw) {
+  const { res, data } = await getJson(`/api/lpn/${encodeURIComponent(raw.trim())}`);
+  if (!res.ok) { showToast(data.detail || "Not a usable box label", "error"); return; }
+  box = { lpn: data.code, method: null, image_data: null, vision_result: null };
+  document.getElementById("currentLpn").textContent = data.code;
+  showStep("methodStep");
+}
+
+wireScanBox("lpnInput", "lpnCamera", onLpn);
+
+document.getElementById("boxPhoto").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f || !box) return;
+  box.method = "PHOTO";
+  box.image_data = await photoDataUrl(f);
+  showToast("Reading the photo…", "success");
+  const { res, data } = await postJson(`/api/receipts/${RECEIPT_ID}/photo-read`, { image_data: box.image_data });
+  if (res.ok) {
+    box.vision_result = data.result;
+    openLines(data.rows, "Filled from the photo: check every row.");
+  } else {
+    openLines([], (data.detail || "The photo reader failed.") + " The photo is kept with the box.");
+  }
+});
+
+document.getElementById("manualBtn").addEventListener("click", () => {
+  if (!box) return;
+  box.method = "MANUAL";
+  box.image_data = null;
+  box.vision_result = null;
+  openLines([], "");
+});
+
+document.getElementById("addLineBtn").addEventListener("click", () => document.getElementById("lineRows").appendChild(lineRow({})));
+["cancelBoxBtn", "cancelLinesBtn"].forEach(id => document.getElementById(id).addEventListener("click", () => { box = null; showStep("scanStep"); }));
+
+document.getElementById("confirmBoxBtn").addEventListener("click", async () => {
+  if (!box) return;
+  const lines = [...document.querySelectorAll("#lineRows .line-row")].map(r => ({
+    style: r.querySelector(".line-style").value, color: r.querySelector(".line-color").value,
+    size: r.querySelector(".line-size").value, qty: r.querySelector(".line-qty").value,
+  }));
+  const body = { lpn: box.lpn, method: box.method, lines, image_data: box.image_data, vision_result: box.vision_result };
+  const { res, data } = await postJson(`/api/receipts/${RECEIPT_ID}/boxes`, body);
+  if (!res.ok) { showToast(data.detail || "Box not saved", "error"); return; }
+  showToast(`${data.lpn} saved: ${data.lines.length} row(s), ${data.pieces} pcs`, "success");
+  box = null;
+  showStep("scanStep");
+  load();
+});
+
+function renderBoxes() {
+  document.getElementById("scanSection").hidden = receipt.status !== "OPEN";
+  document.getElementById("boxTotals").textContent = `· ${receipt.box_count} box(es), ${receipt.received_pieces} pcs`;
+  const holder = document.getElementById("boxes");
+  holder.textContent = "";
+  if (!receipt.boxes.length) { holder.appendChild(el("div", "text-xs text-slate-400", "No boxes yet.")); return; }
+  [...receipt.boxes].reverse().forEach(b => {
+    const card = el("div", "bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1");
+    const top = el("div", "flex flex-wrap items-center justify-between gap-2");
+    top.appendChild(el("span", "font-mono font-black text-white", b.lpn));
+    top.appendChild(el("span", "text-xs text-slate-400",
+      `${b.entry_method === "PHOTO" ? "photo" : "manual"} · ${b.confirmed_by || ""} · ${b.pieces} pcs` +
+      (b.putaway_location ? ` · put away at ${b.putaway_location}` : "")));
+    card.appendChild(top);
+    b.lines.forEach(l => card.appendChild(el("div", "text-xs text-slate-300", `${l.style} · ${l.color} · ${l.size} · ${l.qty}`)));
+    if (b.has_photo) {
+      const a = el("a", "text-xs underline text-sky-300", "Photo");
+      a.href = `/api/receipts/${RECEIPT_ID}/boxes/${b.id}/photo`;
+      a.target = "_blank";
+      card.appendChild(a);
+    }
+    holder.appendChild(card);
+  });
+}
+
 load();

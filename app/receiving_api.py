@@ -3,7 +3,7 @@ Part 2 receiving: LPN labels, receipts, box scan, finish, approval, put-away. Al
 Pages: /lpn (labels), /receiving (receipts), /receiving/<id> (one receipt), /putaway.
 """
 import os
-from typing import Optional
+from typing import List, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
@@ -200,3 +200,58 @@ def download_receipt_file(receipt_id: int, file_id: int, db: Session = Depends(g
     safe = "".join(ch for ch in f.filename if ch.isalnum() or ch in "._- ")[:120] or "file"
     return Response(content=f.data, media_type=f.content_type,
                     headers={"Content-Disposition": f'attachment; filename="{safe}"'})
+
+
+# ----------------------------------------------------------------------------- 3. Box scan
+class PhotoReadPayload(BaseModel):
+    image_data: str           # data URL of the box photo
+
+
+class BoxLinePayload(BaseModel):
+    style: Optional[str] = None
+    color: Optional[str] = None
+    size: Optional[str] = None
+    qty: Optional[Union[int, str]] = None
+
+
+class BoxConfirmPayload(BaseModel):
+    lpn: str
+    method: str               # PHOTO | MANUAL
+    lines: List[BoxLinePayload]
+    image_data: Optional[str] = None
+    vision_result: Optional[dict] = None
+
+
+@router.post("/api/receipts/{receipt_id}/photo-read")
+def read_photo(receipt_id: int, payload: PhotoReadPayload, db: Session = Depends(get_db),
+               user: WarehouseUser = Depends(require_user)):
+    """READ ONLY: the photo reader's style / color / size / qty for a box photo (nothing is saved yet)."""
+    from app.receipts import get_receipt, read_box_photo, require_open
+    require_open(get_receipt(db, receipt_id))
+    return read_box_photo(payload.image_data)
+
+
+@router.post("/api/receipts/{receipt_id}/boxes")
+def confirm_receipt_box(receipt_id: int, payload: BoxConfirmPayload, db: Session = Depends(get_db),
+                        user: WarehouseUser = Depends(require_user)):
+    """Confirm one box: its rows, the photo (if any); the LPN becomes USED. All or nothing."""
+    from app.receipts import confirm_box, get_receipt
+    receipt = get_receipt(db, receipt_id, for_update=True)
+    photo, photo_type = None, None
+    if payload.image_data:
+        photo = _decode_b64(payload.image_data)
+        if payload.image_data.startswith("data:") and ";" in payload.image_data:
+            photo_type = payload.image_data[5:payload.image_data.index(";")]
+    result = confirm_box(db, receipt, payload.lpn, payload.method, [line.model_dump() for line in payload.lines], user.id,
+                         photo=photo, photo_type=photo_type, vision_result=payload.vision_result)
+    db.commit()
+    return result
+
+
+@router.get("/api/receipts/{receipt_id}/boxes/{box_id}/photo")
+def box_photo(receipt_id: int, box_id: int, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_user)):
+    from app.models import ReceiptBox
+    box = db.query(ReceiptBox).filter(ReceiptBox.id == box_id, ReceiptBox.receipt_id == receipt_id).first()
+    if not box or box.photo is None:
+        raise HTTPException(status_code=404, detail="No photo for this box.")
+    return Response(content=box.photo, media_type=box.photo_content_type or "image/jpeg")

@@ -204,3 +204,95 @@ def box_rows(db: Session, receipt_id: int) -> list:
                     "putaway_location": locs.get(box.putaway_location_id), "putaway_at": box.putaway_at,
                     "putaway_by": names.get(box.putaway_by)})
     return out
+
+
+# ----------------------------------------------------------------------------- 3. Box scan
+MAX_PHOTO_BYTES = 12 * 1024 * 1024
+MAX_BOX_LINES = 50
+
+
+def read_box_photo(image_data_url: str) -> dict:
+    """Send a box photo to the vision service (VISION_SERVICE_URL, POST /scan/api/analyze) and keep ONLY style, color,
+    size and qty; every other text it reads is ignored. Returns {"rows": [...], "result": {...}}. Raises 503 when the
+    service is unreachable or fails, so the worker can enter the box manually."""
+    import os
+
+    import httpx
+    base = (os.getenv("VISION_SERVICE_URL") or "http://localhost:8002").rstrip("/")
+    try:
+        r = httpx.post(f"{base}/scan/api/analyze", json={"image_data": image_data_url}, timeout=60.0)
+    except httpx.HTTPError:
+        raise HTTPException(status_code=503, detail="The photo reader is not available. Enter the box manually.")
+    if r.status_code != 200:
+        raise HTTPException(status_code=503, detail="The photo reader could not read this image. Try again or enter manually.")
+    body = r.json()
+    qty = body.get("quantity")
+    try:
+        qty = int(qty) if qty not in (None, "") and int(qty) > 0 else None
+    except (TypeError, ValueError):
+        qty = None
+    result = {"style": _clean(body.get("style")) or None, "color": _clean(body.get("color")) or None,
+              "size": _clean(body.get("size")) or None, "qty": qty}
+    row = {"style": result["style"] or "", "color": result["color"] or "", "size": result["size"] or "",
+           "qty": result["qty"] or ""}
+    return {"rows": [row], "result": result}
+
+
+def clean_box_lines(lines) -> list:
+    """Worker-confirmed rows -> clean rows. Style and a whole qty > 0 are required; empty color = STANDARD, empty
+    size = OS. Anything unclear refuses the whole box (400) so the worker can fix it; nothing is guessed."""
+    if not lines:
+        raise HTTPException(status_code=400, detail="A box needs at least one row (style, color, size, qty).")
+    if len(lines) > MAX_BOX_LINES:
+        raise HTTPException(status_code=400, detail=f"A box can have at most {MAX_BOX_LINES} rows.")
+    out, errors = [], []
+    for n, line in enumerate(lines, start=1):
+        style = _clean(line.get("style"))
+        raw = line.get("qty")
+        try:
+            qty = int(str(raw).strip())
+            ok = qty > 0 and str(raw).strip().lstrip("+").isdigit()
+        except (TypeError, ValueError):
+            ok = False
+        if not style:
+            errors.append(f"row {n}: style is missing")
+        if not ok:
+            errors.append(f"row {n}: qty '{'' if raw is None else raw}' must be a whole number above 0")
+        if style and ok:
+            out.append({"style": style[:100], "color": (_clean(line.get("color")) or DEFAULT_COLOR)[:100],
+                        "size": (_clean(line.get("size")) or DEFAULT_SIZE)[:50], "qty": qty})
+    if errors:
+        raise HTTPException(status_code=400, detail="Box not saved: " + "; ".join(errors))
+    return out
+
+
+def confirm_box(db: Session, receipt, lpn_raw: str, method: str, lines, user_id: int,
+                photo: bytes = None, photo_type: str = None, vision_result: dict = None) -> dict:
+    """Caller commits. One box per LPN forever: the LPN must be PRINTED (locked), becomes USED here."""
+    import json
+
+    from sqlalchemy import func as sa_func
+
+    from app.lpn import get_usable_lpn
+    from app.models import ReceiptBox, ReceiptBoxLine
+    require_open(receipt)
+    method = (method or "").strip().upper()
+    if method not in ("PHOTO", "MANUAL"):
+        raise HTTPException(status_code=400, detail="Method must be PHOTO or MANUAL.")
+    if method == "PHOTO" and not photo:
+        raise HTTPException(status_code=400, detail="A photo box needs its photo.")
+    if photo and len(photo) > MAX_PHOTO_BYTES:
+        raise HTTPException(status_code=400, detail="The photo is larger than 12 MB.")
+    rows = clean_box_lines(lines)
+    lpn = get_usable_lpn(db, lpn_raw, for_update=True)
+    box = ReceiptBox(receipt_id=receipt.id, lpn_id=lpn.id, entry_method=method, photo=photo,
+                     photo_content_type=(photo_type or "image/jpeg")[:120] if photo else None,
+                     vision_result=json.dumps(vision_result) if vision_result else None, confirmed_by=user_id)
+    db.add(box)
+    db.flush()
+    db.add_all([ReceiptBoxLine(box_id=box.id, line_no=i, **r) for i, r in enumerate(rows, start=1)])
+    lpn.status = "USED"
+    lpn.used_at = sa_func.now()
+    lpn.used_by = user_id
+    db.flush()
+    return {"box_id": box.id, "lpn": lpn.code, "lines": rows, "pieces": sum(r["qty"] for r in rows)}
