@@ -68,8 +68,14 @@ def describe(loc) -> str:
     return " · ".join(parts)
 
 
+def make_qr(data: str):
+    """Always a regular QR code (three finder squares). segno.make picks a Micro QR for short content (e.g. an LPN
+    number), which phone cameras can't read, so Micro is never allowed."""
+    return segno.make_qr(data, error="m")
+
+
 def _draw_qr(c, data: str, x0: float, y0: float, size: float):
-    q = segno.make(data, error="m")
+    q = make_qr(data)
     matrix = q.matrix
     n = len(matrix)
     cell = size / float(n)
@@ -199,8 +205,8 @@ def build_labels_pdf(locations, base_url: str, width_in: float, height_in: float
     return buf.getvalue()
 
 
-def build_lpn_labels_pdf(codes, width_in: float = 4.0, height_in: float = 6.0) -> bytes:
-    """LPN box labels: the same 4x6 layout; QR and Code 128 hold the LPN number only (no link)."""
+def build_lpn_labels_pdf(codes, width_in: float = 4.0, height_in: float = 6.0, reprint: bool = False) -> bytes:
+    """LPN box labels: the same 4x6 layout; QR and Code 128 hold the LPN number only (no link). A reprint says REPRINT."""
     W, H = width_in * inch, height_in * inch
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=(W, H))
@@ -209,7 +215,11 @@ def build_lpn_labels_pdf(codes, width_in: float = 4.0, height_in: float = 6.0) -
     for code in codes:
         c.setFillColor(colors.white)
         c.rect(0, 0, W, H, stroke=0, fill=1)
-        draw_portrait_label(c, code, "Box label (LPN) · one box only", "PART 2 RECEIVING", code, W, H)
+        if reprint:
+            draw_portrait_label(c, code, "REPRINT · box label (LPN) · one box only", "PART 2 RECEIVING · REPRINT",
+                                code, W, H)
+        else:
+            draw_portrait_label(c, code, "Box label (LPN) · one box only", "PART 2 RECEIVING", code, W, H)
         c.showPage()
     c.save()
     return buf.getvalue()

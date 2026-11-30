@@ -64,9 +64,27 @@ class LpnLabelBatch(Base):
     last_no = Column(Integer, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     created_by = Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    printed_at = Column(DateTime(timezone=True), nullable=True)   # the batch PDF is handed out once
+    printed_by = Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=True, index=True)
 
-    __table_args__ = (CheckConstraint(f"first_no >= 1 AND last_no >= first_no AND last_no - first_no < {MAX_BATCH}",
-                                      name="ck_lpn_label_batches_range"),)
+    __table_args__ = (
+        CheckConstraint(f"first_no >= 1 AND last_no >= first_no AND last_no - first_no < {MAX_BATCH}",
+                        name="ck_lpn_label_batches_range"),
+        CheckConstraint("(printed_at IS NULL) = (printed_by IS NULL)", name="ck_lpn_label_batches_printed"),
+    )
+
+
+class LpnReprint(Base):
+    """Append-only (DB trigger): one row per reprinted LPN label (who, when, why)."""
+    __tablename__ = "lpn_reprints"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    lpn_id = Column(BigInteger, ForeignKey("lpns.id", ondelete="RESTRICT"), nullable=False, index=True)
+    reason = Column(Text, nullable=False)
+    reprinted_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    reprinted_by = Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=False, index=True)
+
+    __table_args__ = (CheckConstraint("btrim(reason) <> ''", name="ck_lpn_reprints_reason"),)
 
 
 class Lpn(Base):

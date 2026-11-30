@@ -30,17 +30,98 @@ def test_issue_refuses_bad_counts(manager, count):
     assert manager.post("/api/lpn/batches", json={"count": count}).status_code == 400
 
 
-def test_labels_pdf_has_one_page_per_unused_number(manager, db):
+def _pages(pdf: bytes) -> int:
+    return pdf.count(b"/Type /Page\n") + pdf.count(b"/Type /Page ") + pdf.count(b"/Type /Page>")
+
+
+def test_batch_pdf_is_handed_out_once(manager, db):
     manager.post("/api/lpn/batches", json={"count": 3})
-    r = manager.get("/api/lpn/batches/1/labels.pdf")
-    assert r.status_code == 200 and r.content.startswith(b"%PDF")
-    assert r.content.count(b"/Type /Page\n") + r.content.count(b"/Type /Page ") + r.content.count(b"/Type /Page>") == 3
+    r = manager.post("/api/lpn/batches/1/print")
+    assert r.status_code == 200 and r.content.startswith(b"%PDF") and _pages(r.content) == 3
     assert b"/MediaBox [ 0 0 288 432 ]" in r.content and "LPN00000001_LPN00000003_3" in r.headers["content-disposition"]
-    db.execute(text("UPDATE lpns SET status = 'USED' WHERE code = 'LPN00000002'"))
+    batch = db.get(LpnLabelBatch, 1)
+    assert batch.printed_at is not None and batch.printed_by is not None
+    again = manager.post("/api/lpn/batches/1/print")
+    assert again.status_code == 409 and "already printed by Mgrtest Person" in again.json()["detail"]
+    assert manager.get("/api/lpn/batches").json()[0]["printed_by"] == "Mgrtest Person"
+    assert manager.post("/api/lpn/batches/99/print").status_code == 404
+
+
+def test_reprint_only_printed_never_used_with_reason_and_record(manager, staff, db):
+    from app.models import LpnReprint
+    manager.post("/api/lpn/batches", json={"count": 4})
+    body = {"codes": ["LPN00000002"], "reason": "label torn"}
+    r = manager.post("/api/lpn/reprint", json=body)
+    assert r.status_code == 409 and "never printed" in r.json()["detail"]          # batch not handed out yet
+    manager.post("/api/lpn/batches/1/print")
+    assert manager.post("/api/lpn/reprint", json={**body, "reason": " "}).status_code == 400
+    assert staff.post("/api/lpn/reprint", json=body).status_code == 403
+    r = manager.post("/api/lpn/reprint", json={"codes": ["lpn00000002", "LPN00000003", "LPN00000002"], "reason": "wet"})
+    assert r.status_code == 200 and _pages(r.content) == 2 and "REPRINT" in r.headers["content-disposition"]
+    rows = db.query(LpnReprint).order_by(LpnReprint.id).all()
+    assert [(x.lpn_id, x.reason) for x in rows] == [(2, "wet"), (3, "wet")] and all(x.reprinted_by for x in rows)
+    db.execute(text("UPDATE lpns SET status = 'USED' WHERE code = 'LPN00000001'"))
     db.commit()
-    r = manager.get("/api/lpn/batches/1/labels.pdf")
-    assert "LPN00000001_LPN00000003_2" in r.headers["content-disposition"]   # a used number is never printed again
-    assert manager.get("/api/lpn/batches/99/labels.pdf").status_code == 404
+    manager.post("/api/lpn/LPN00000004/void", json={"reason": "lost"})
+    for code, status in (("LPN00000001", 409), ("LPN00000004", 409), ("LPN00000099", 404)):
+        r = manager.post("/api/lpn/reprint", json={"codes": ["LPN00000002", code], "reason": "x"})
+        assert r.status_code == status
+    assert db.query(LpnReprint).count() == 2                                       # all or nothing
+    with pytest.raises(Exception, match="append-only"):
+        db.execute(text("DELETE FROM lpn_reprints"))
+    db.rollback()
+
+
+def test_reprint_label_says_reprint(monkeypatch):
+    from app import location_labels
+    drawn = []
+    real = location_labels.draw_portrait_label
+    monkeypatch.setattr(location_labels, "draw_portrait_label",
+                        lambda c, code, desc, tag, qr, W, H: (drawn.append((code, desc, tag, qr)), real(c, code, desc, tag, qr, W, H)))
+    location_labels.build_lpn_labels_pdf(["LPN00000001"])
+    location_labels.build_lpn_labels_pdf(["LPN00000001"], reprint=True)
+    (code1, desc1, tag1, qr1), (code2, desc2, tag2, qr2) = drawn
+    assert "REPRINT" not in desc1 + tag1 and desc2.startswith("REPRINT") and tag2.endswith("REPRINT")
+    assert code1 == code2 == qr1 == qr2 == "LPN00000001"      # QR / Code 128 still the number only
+
+
+@pytest.mark.parametrize("data", ["LPN00000001", "R-RECV", "W-SB-L2", "https://alexander-warehouse.up.railway.app/loc/R3-S5-L2"])
+def test_labels_always_use_a_regular_qr_never_micro(data):
+    from app.location_labels import make_qr
+    q = make_qr(data)
+    assert q.is_micro is False and q.designator[0] != "M" and len(q.matrix) >= 21   # Micro QR is at most 17x17
+    import segno
+    assert segno.make(data, error="m").is_micro is (len(data) <= 11)   # what segno.make would have done for short codes
+
+
+def test_parallel_issuing_never_overlaps(manager, db):
+    import threading
+
+    from app.database import SessionLocal
+    from app.lpn import issue_range
+    ranges, errors, start = [], [], threading.Barrier(2)
+
+    def worker():
+        s = SessionLocal()
+        try:
+            start.wait()
+            b = issue_range(s, 50, user_id)
+            s.commit()
+            ranges.append((b.first_no, b.last_no))
+        except Exception as e:  # pragma: no cover - reported below
+            errors.append(e)
+        finally:
+            s.close()
+
+    from tests.conftest import make_user
+    user_id = make_user(db, "issuer", role="MANAGER").id
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors and sorted(ranges) == [(1, 50), (51, 100)]
+    assert db.query(Lpn).count() == 100
 
 
 def test_status_check_refuses_unknown_used_void_and_garbage(staff, manager, db):

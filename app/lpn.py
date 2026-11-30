@@ -46,6 +46,11 @@ BEGIN
 END $$
 """
 ISSUE_LOCK = "lpn_issue"
+REPRINTS_APPEND_ONLY = (
+    "CREATE FUNCTION lpn_reprints_append_only() RETURNS trigger LANGUAGE plpgsql AS $$ "
+    "BEGIN RAISE EXCEPTION 'lpn_reprints is append-only (% refused)', TG_OP; END $$"
+)
+MAX_REPRINT = 100
 
 
 def lpn_code(number: int) -> str:
@@ -102,3 +107,49 @@ def void_lpn(db: Session, raw: str, reason: str, user_id: int):
     lpn.voided_by = user_id
     db.flush()
     return lpn
+
+
+def print_batch_once(db: Session, batch_id: int, user_id: int):
+    """Caller commits. A batch PDF is handed out once (who / when recorded); a second request is refused (409)."""
+    from app.models import Lpn, LpnLabelBatch, WarehouseUser
+    batch = db.query(LpnLabelBatch).filter(LpnLabelBatch.id == batch_id).with_for_update().first()
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found.")
+    if batch.printed_at is not None:
+        who = db.get(WarehouseUser, batch.printed_by)
+        raise HTTPException(status_code=409, detail=(
+            f"This batch was already printed by {who.full_name if who else 'someone'} at {batch.printed_at:%Y-%m-%d %H:%M}. "
+            "To replace a lost or damaged label, reprint that number (with a reason)."))
+    codes = [c for (c,) in db.query(Lpn.code).filter(Lpn.batch_id == batch_id).order_by(Lpn.number)]
+    batch.printed_at = func.now()
+    batch.printed_by = user_id
+    db.flush()
+    return codes
+
+
+def reprint(db: Session, raw_codes, reason: str, user_id: int) -> list:
+    """Caller commits. Reprint specific numbers: each must be PRINTED (never used, not void) and from a batch that was
+    already printed once. Every number gets a row in lpn_reprints (who, when, why). All or nothing."""
+    from app.models import LpnLabelBatch, LpnReprint
+    reason = (reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Write why the label is reprinted (e.g. label damaged).")
+    codes = []
+    for raw in raw_codes or []:
+        code = normalize_lpn(raw)
+        if code and code not in codes:
+            codes.append(code)
+    if not codes:
+        raise HTTPException(status_code=400, detail="Enter the LPN number(s) to reprint.")
+    if len(codes) > MAX_REPRINT:
+        raise HTTPException(status_code=400, detail=f"Reprint at most {MAX_REPRINT} numbers at a time.")
+    lpns = []
+    for code in codes:
+        lpn = get_usable_lpn(db, code, for_update=True)   # 400 not an LPN, 404 unknown, 409 used / void
+        batch = db.get(LpnLabelBatch, lpn.batch_id)
+        if batch.printed_at is None:
+            raise HTTPException(status_code=409, detail=f"{code}: its batch was never printed. Print the batch first.")
+        lpns.append(lpn)
+    db.add_all([LpnReprint(lpn_id=lpn.id, reason=reason[:500], reprinted_by=user_id) for lpn in lpns])
+    db.flush()
+    return [lpn.code for lpn in lpns]

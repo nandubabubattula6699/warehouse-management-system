@@ -63,25 +63,42 @@ def list_lpn_batches(db: Session = Depends(get_db), user: WarehouseUser = Depend
     names = dict(db.query(WarehouseUser.id, WarehouseUser.full_name))
     return [{"id": b.id, "first": lpn_code(b.first_no), "last": lpn_code(b.last_no),
              "count": b.last_no - b.first_no + 1, "created_at": b.created_at, "created_by": names.get(b.created_by),
+             "printed_at": b.printed_at, "printed_by": names.get(b.printed_by),
              "printed_not_used": counts.get(b.id, {}).get("PRINTED", 0), "used": counts.get(b.id, {}).get("USED", 0),
              "void": counts.get(b.id, {}).get("VOID", 0)}
             for b in db.query(LpnLabelBatch).order_by(LpnLabelBatch.id.desc()).limit(200)]
 
 
-@router.get("/api/lpn/batches/{batch_id}/labels.pdf")
+@router.post("/api/lpn/batches/{batch_id}/print")
 def lpn_batch_labels(batch_id: int, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_supervisor)):
-    """4x6 LPN labels of one batch (only numbers still PRINTED, so a used number is never printed twice)."""
+    """The 4x6 labels of one batch, handed out ONCE (who / when recorded). Afterwards: reprint single numbers."""
     from app.location_labels import build_lpn_labels_pdf, label_settings
-    batch = db.get(LpnLabelBatch, batch_id)
-    if not batch:
-        raise HTTPException(status_code=404, detail="Batch not found.")
-    codes = [c for (c,) in db.query(Lpn.code).filter(Lpn.batch_id == batch_id, Lpn.status == "PRINTED").order_by(Lpn.number)]
-    if not codes:
-        raise HTTPException(status_code=404, detail="Every number of this batch is used or void. Nothing to print.")
+    from app.lpn import print_batch_once
+    codes = print_batch_once(db, batch_id, user.id)
     width, height, _, _ = label_settings()
     pdf = build_lpn_labels_pdf(codes, width, height)
+    db.commit()
     return Response(content=pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="lpn_{codes[0]}_{codes[-1]}_{len(codes)}.pdf"'})
+
+
+class LpnReprintPayload(BaseModel):
+    codes: List[str]
+    reason: str
+
+
+@router.post("/api/lpn/reprint")
+def lpn_reprint(payload: LpnReprintPayload, db: Session = Depends(get_db),
+                user: WarehouseUser = Depends(require_supervisor)):
+    """Reprint specific printed, never-used numbers (reason required; recorded per number). Labels say REPRINT."""
+    from app.location_labels import build_lpn_labels_pdf, label_settings
+    from app.lpn import reprint
+    codes = reprint(db, payload.codes, payload.reason, user.id)
+    width, height, _, _ = label_settings()
+    pdf = build_lpn_labels_pdf(codes, width, height, reprint=True)
+    db.commit()
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="lpn_REPRINT_{codes[0]}_{len(codes)}.pdf"'})
 
 
 class LpnVoidPayload(BaseModel):

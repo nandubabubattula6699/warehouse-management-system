@@ -29,6 +29,15 @@
       </div>
     </section>
     <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+      <h2 class="text-sm font-bold uppercase text-slate-300">Reprint a lost or damaged label</h2>
+      <p class="text-xs text-slate-400">Only printed, never-used numbers of a batch that was already printed. Used or voided numbers are never reprinted. The label shows REPRINT.</p>
+      <div class="flex flex-wrap items-center gap-2">
+        <input id="reprintCodes" type="text" placeholder="LPN00000012, LPN00000013" class="flex-1 min-w-[12rem] bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono uppercase">
+        <input id="reprintReason" type="text" placeholder="Reason (required)" class="flex-1 min-w-[12rem] bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+        <button id="reprintBtn" type="button" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-4 py-2 rounded-lg text-sm">Reprint</button>
+      </div>
+    </section>
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
       <h2 class="text-sm font-bold uppercase text-slate-300">Void a label</h2>
       <p class="text-xs text-slate-400">Only a printed, never-used number (lost or damaged label). Voided numbers are never used again.</p>
       <div class="flex flex-wrap items-center gap-2">
@@ -61,25 +70,57 @@
         const tr = el("tr", "border-t border-slate-800");
         [`${b.first} – ${b.last}`, b.count, b.printed_not_used, b.used, b.void, b.created_by || ""].forEach((v, i) =>
           tr.appendChild(el("td", i === 0 ? "py-1 pr-3 font-mono" : (i < 5 ? "text-right pr-3" : "pr-3"), v)));
-        const td = el("td", "text-right");
-        if (b.printed_not_used) {
-          const a = el("a", "underline text-amber-300", "Print");
-          a.href = `/api/lpn/batches/${b.id}/labels.pdf`;
-          a.target = "_blank";
-          td.appendChild(a);
+        const td = el("td", "text-right text-xs");
+        if (b.printed_at) {
+          td.appendChild(el("span", "text-slate-400", `printed by ${b.printed_by || ""} ${String(b.printed_at).replace("T", " ").slice(0, 16)}`));
+        } else {
+          const btn = el("button", "underline text-amber-300 font-bold", "Print (once)");
+          btn.type = "button";
+          btn.addEventListener("click", () => printBatch(b.id, `${b.first} – ${b.last}`));
+          td.appendChild(btn);
         }
         tr.appendChild(td);
         tbody.appendChild(tr);
       });
+    }
+    // A PDF response opens in a new tab. The window is opened first (allowed by the click), filled when the PDF arrives.
+    async function openPdf(url, body, label) {
+      const win = window.open("", "_blank");
+      const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+      if (!res.ok) {
+        if (win) win.close();
+        let d = {};
+        try { d = await res.json(); } catch (e) { /* non-JSON */ }
+        showToast(d.detail || `${label}: not printed`, "error");
+        return false;
+      }
+      const blobUrl = URL.createObjectURL(await res.blob());
+      if (win) win.location = blobUrl; else window.location = blobUrl;
+      return true;
+    }
+    async function printBatch(id, range) {
+      if (!confirm(`Print batch ${range}?\n\nA batch can be printed ONCE. After that, a lost or damaged label can only be reprinted one number at a time, with a reason.`)) return;
+      if (await openPdf(`/api/lpn/batches/${id}/print`, {}, range)) showToast(`Batch ${range} printed`, "success");
+      loadBatches();
     }
     document.getElementById("issueBtn").addEventListener("click", async () => {
       const n = parseInt(document.getElementById("issueCount").value, 10);
       if (!confirm(`Issue ${n} new LPN numbers?`)) return;
       const { res, data } = await postJson("/api/lpn/batches", { count: n });
       if (!res.ok) { showToast(data.detail || "Not issued", "error"); return; }
-      showToast(`Issued ${data.first} – ${data.last}`, "success");
+      showToast(`Issued ${data.first} – ${data.last}. Print the batch below (once).`, "success");
       loadBatches();
-      window.open(`/api/lpn/batches/${data.id}/labels.pdf`, "_blank");
+    });
+    document.getElementById("reprintBtn").addEventListener("click", async () => {
+      const codes = document.getElementById("reprintCodes").value.split(/[\s,;]+/).map(s => s.trim()).filter(Boolean);
+      const reason = document.getElementById("reprintReason").value.trim();
+      if (!codes.length || !reason) { showToast("Enter the LPN number(s) and a reason", "error"); return; }
+      if (!confirm(`Reprint ${codes.length} label(s)? Each reprint is recorded with your name and the reason, and the labels say REPRINT.`)) return;
+      if (await openPdf("/api/lpn/reprint", { codes, reason }, "Reprint")) {
+        showToast(`Reprinted ${codes.length} label(s)`, "success");
+        document.getElementById("reprintCodes").value = "";
+        document.getElementById("reprintReason").value = "";
+      }
     });
     document.getElementById("voidBtn").addEventListener("click", async () => {
       const code = document.getElementById("voidCode").value.trim();
