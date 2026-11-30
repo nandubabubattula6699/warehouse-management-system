@@ -65,7 +65,8 @@ class LpnLabelBatch(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     created_by = Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=False, index=True)
     printed_at = Column(DateTime(timezone=True), nullable=True)   # the batch PDF is handed out once
-    printed_by = Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=True, index=True)
+    printed_by = Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT", name="fk_lpn_label_batches_printed_by"),
+                        nullable=True, index=True)
 
     __table_args__ = (
         CheckConstraint(f"first_no >= 1 AND last_no >= first_no AND last_no - first_no < {MAX_BATCH}",

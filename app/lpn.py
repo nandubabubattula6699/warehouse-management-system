@@ -46,10 +46,6 @@ BEGIN
 END $$
 """
 ISSUE_LOCK = "lpn_issue"
-REPRINTS_APPEND_ONLY = (
-    "CREATE FUNCTION lpn_reprints_append_only() RETURNS trigger LANGUAGE plpgsql AS $$ "
-    "BEGIN RAISE EXCEPTION 'lpn_reprints is append-only (% refused)', TG_OP; END $$"
-)
 MAX_REPRINT = 100
 
 

@@ -25,7 +25,7 @@ Part 2 only; Allbirds is never touched. Stock changes only through recorded move
   the box on record (removed_at / removed_by) and puts its LPN back to PRINTED so the label can be used again. Every
   edit / removal is in the append-only `receipt_box_changes` (who, when, rows before / after, optional reason). After
   Finish: no edits. The DB guard lets a USED LPN go back to PRINTED only after its box was removed.
-- **No duplicate labels:** a batch PDF is handed out once (`POST /api/lpn/batches/<id>/print`, printed_at / printed_by).
+- **No duplicate labels (migration 0007):** a batch PDF is handed out once (`POST /api/lpn/batches/<id>/print`, printed_at / printed_by).
   After that only specific printed, never-used numbers can be reprinted (`POST /api/lpn/reprint`, admin / manager,
   reason required); each reprint is a row in the append-only `lpn_reprints` (who, when, why) and the label says
   REPRINT. Used and voided numbers are never reprinted. Parallel issuing never overlaps (advisory lock + unique numbers;
