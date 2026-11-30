@@ -105,9 +105,15 @@ function describeCameraError(err, env) {
 // ---------------------------------------------------------------- Live camera scanner
 // Own <video playsinline muted autoplay> (needed on iPhone Safari) fed by getUserMedia; ZXing (@zxing/library, pinned)
 // decodes QR and Code 128 from video frames. Back camera preferred (soft constraint), else the first back-facing camera
-// from the device list, else any camera. Failures show the real reason on screen. Reads that are not the expected kind
-// of label (e.g. a location label while an LPN is expected) are ignored.
-const scan = { stream: null, video: null, timer: null, devices: [], deviceId: null, opts: null, done: false, reader: null };
+// from the device list, else any camera. Never waits forever: play() has a timeout and, when the phone blocks it (Low
+// Power Mode, autoplay rules), a big "Tap to start camera" button starts the video from the tap. Decoding runs on a
+// small canvas every PLAY/DECODE interval with a pause between frames, so taps (Cancel, Switch camera) always get
+// through. Each start has its own number: a camera that starts after Cancel / Switch is stopped at once.
+const PLAY_TIMEOUT_MS = 3000;
+const DECODE_EVERY_MS = 200;
+const DECODE_MAX_WIDTH = 640;
+const scan = { stream: null, video: null, timer: null, devices: [], deviceId: null, opts: null, done: false, reader: null,
+               run: 0, frames: 0, lastMs: 0 };
 let audioCtx = null;
 
 function scanFeedback() {
@@ -128,12 +134,28 @@ function scanFeedback() {
 function scannerOverlay() {
   let ov = document.getElementById("liveScannerOverlay");
   if (ov) return ov;
-  ov = el("div", "fixed inset-0 z-50 bg-black flex flex-col items-center justify-start p-4 gap-3 overflow-y-auto");
+  ov = el("div", "fixed inset-0 z-50 bg-black flex flex-col");
   ov.id = "liveScannerOverlay";
   ov.hidden = true;
-  const title = el("div", "text-white text-lg font-black text-center");
+  // Controls first and on top: always tappable, whatever the video does.
+  const bar = el("div", "relative z-20 flex items-center gap-2 p-3 bg-slate-900 border-b border-slate-700");
+  bar.id = "liveScannerBar";
+  bar.style.pointerEvents = "auto";
+  bar.style.paddingTop = "calc(env(safe-area-inset-top, 0px) + 0.75rem)";
+  const cancel = el("button", "bg-red-600 hover:bg-red-500 text-white rounded-xl px-4 py-3 font-black", "✕ Cancel");
+  cancel.type = "button";
+  cancel.id = "liveScannerCancel";
+  cancel.addEventListener("click", () => closeLiveScanner());
+  const title = el("div", "flex-1 text-white text-base font-black text-center");
   title.id = "liveScannerTitle";
-  const frame = el("div", "relative w-full max-w-md rounded-xl overflow-hidden bg-slate-900 border-2 border-sky-500");
+  const sw = el("button", "bg-slate-700 hover:bg-slate-600 text-white rounded-xl px-3 py-3 font-black", "🔄 Switch");
+  sw.type = "button";
+  sw.id = "liveScannerSwitch";
+  sw.hidden = true;
+  sw.addEventListener("click", () => switchCamera());
+  [cancel, title, sw].forEach(x => bar.appendChild(x));
+
+  const stage = el("div", "relative z-0 flex-1 flex items-center justify-center overflow-hidden bg-black");
   const video = document.createElement("video");
   // iPhone Safari only plays camera video inline when these are set before the stream is attached
   video.setAttribute("playsinline", "");
@@ -143,44 +165,50 @@ function scannerOverlay() {
   video.muted = true;
   video.playsInline = true;
   video.autoplay = true;
-  video.className = "w-full h-auto block";
+  video.className = "max-w-full max-h-full";
+  video.style.pointerEvents = "none";
   video.id = "liveScannerVideo";
-  frame.appendChild(video);
-  const status = el("div", "text-sm text-center min-h-[1.25rem] text-amber-300");
-  status.id = "liveScannerStatus";
-  const error = el("div", "w-full max-w-md bg-red-700 text-white text-sm font-semibold rounded-xl p-3");
+  const tap = el("button", "absolute z-10 bg-sky-600 hover:bg-sky-500 text-white rounded-2xl px-6 py-6 text-xl font-black shadow-xl",
+                 "▶ Tap to start camera");
+  tap.type = "button";
+  tap.id = "liveScannerTap";
+  tap.hidden = true;
+  tap.addEventListener("click", () => tapToPlay());
+  stage.appendChild(video);
+  stage.appendChild(tap);
+
+  const foot = el("div", "relative z-20 p-3 space-y-2 bg-slate-900 border-t border-slate-700");
+  foot.style.paddingBottom = "calc(env(safe-area-inset-bottom, 0px) + 0.75rem)";
+  const hint = el("div", "text-sm text-center min-h-[1.25rem] text-amber-300");
+  hint.id = "liveScannerHint";
+  const error = el("div", "bg-red-700 text-white text-sm font-semibold rounded-xl p-3");
   error.id = "liveScannerError";
   error.hidden = true;
-  const buttons = el("div", "w-full max-w-md grid grid-cols-2 gap-3");
-  const sw = el("button", "bg-slate-700 hover:bg-slate-600 text-white rounded-xl px-4 py-3 font-black", "🔄 Switch camera");
-  sw.type = "button";
-  sw.id = "liveScannerSwitch";
-  sw.hidden = true;
-  sw.addEventListener("click", () => switchCamera());
-  const retry = el("button", "bg-sky-600 hover:bg-sky-500 text-white rounded-xl px-4 py-3 font-black", "Try again");
+  const retry = el("button", "w-full bg-sky-600 hover:bg-sky-500 text-white rounded-xl px-4 py-3 font-black", "Try again");
   retry.type = "button";
   retry.id = "liveScannerRetry";
   retry.hidden = true;
   retry.addEventListener("click", () => startCamera());
-  buttons.appendChild(sw);
-  buttons.appendChild(retry);
-  const cancel = el("button", "w-full max-w-md bg-slate-700 hover:bg-slate-600 text-white rounded-xl px-4 py-4 text-lg font-black", "Cancel");
-  cancel.type = "button";
-  cancel.addEventListener("click", () => closeLiveScanner());
-  [title, frame, status, error, buttons, cancel].forEach(x => ov.appendChild(x));
+  const status = el("div", "text-[11px] text-center text-slate-400 font-mono");
+  status.id = "liveScannerStatus";
+  [hint, error, retry, status].forEach(x => foot.appendChild(x));
+
+  [bar, stage, foot].forEach(x => ov.appendChild(x));
   document.body.appendChild(ov);
   scan.video = video;
   return ov;
 }
 
-function scannerStatus(text) { document.getElementById("liveScannerStatus").textContent = text || ""; }
+function scannerStatus(text) { const s = document.getElementById("liveScannerStatus"); if (s) s.textContent = text || ""; }
+function scannerHint(text) { const s = document.getElementById("liveScannerHint"); if (s) s.textContent = text || ""; }
 
 function scannerError(err) {
   const box = document.getElementById("liveScannerError");
   box.textContent = describeCameraError(err, { userAgent: navigator.userAgent, isSecureContext: window.isSecureContext });
   box.hidden = false;
   document.getElementById("liveScannerRetry").hidden = (err && err.name) === "NoDecoder";
-  scannerStatus("");
+  document.getElementById("liveScannerTap").hidden = true;
+  scannerHint("");
 }
 
 function stopStream() {
@@ -188,10 +216,14 @@ function stopStream() {
   scan.timer = null;
   if (scan.stream) scan.stream.getTracks().forEach(t => t.stop());
   scan.stream = null;
-  if (scan.video) scan.video.srcObject = null;
+  if (scan.video) {
+    try { scan.video.pause(); } catch (e) { /* not playing */ }
+    scan.video.srcObject = null;
+  }
 }
 
-async function closeLiveScanner() {
+function closeLiveScanner() {
+  scan.run += 1;      // anything still starting belongs to an old run and stops itself
   scan.done = true;
   stopStream();
   const ov = document.getElementById("liveScannerOverlay");
@@ -213,21 +245,35 @@ async function getCameraStream(deviceId) {
   }
 }
 
+// play() with a timeout: resolves "playing", "blocked" (the phone refused autoplay) or "timeout" (no answer).
+function playWithTimeout(video, ms) {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = (r) => { if (!settled) { settled = true; resolve(r); } };
+    setTimeout(() => finish(video.readyState >= 2 && !video.paused ? "playing" : "timeout"), ms);
+    let p;
+    try { p = video.play(); } catch (e) { finish("blocked"); return; }
+    if (p && p.then) p.then(() => finish("playing"), () => finish("blocked"));
+    else finish(video.paused ? "blocked" : "playing");
+  });
+}
+
 function decoder() {
   if (scan.reader) return scan.reader;
   const hints = new Map();
   hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.QR_CODE, ZXing.BarcodeFormat.CODE_128]);
-  hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
   scan.reader = new ZXing.MultiFormatReader();
   scan.reader.setHints(hints);
   return scan.reader;
 }
 
-function scanLoop() {
-  if (scan.done || !scan.stream) return;
+function scanLoop(run) {
+  if (run !== scan.run || scan.done || !scan.stream) return;
   const v = scan.video;
+  let wait = DECODE_EVERY_MS;
   if (v.readyState >= 2 && v.videoWidth) {
-    const scale = Math.min(1, 960 / v.videoWidth);
+    const t0 = performance.now();
+    const scale = Math.min(1, DECODE_MAX_WIDTH / v.videoWidth);
     const canvas = scanLoop.canvas || (scanLoop.canvas = document.createElement("canvas"));
     canvas.width = Math.round(v.videoWidth * scale);
     canvas.height = Math.round(v.videoHeight * scale);
@@ -237,6 +283,10 @@ function scanLoop() {
       const bmp = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(canvas)));
       text = decoder().decode(bmp).getText();
     } catch (e) { /* nothing readable in this frame */ }
+    scan.frames += 1;
+    scan.lastMs = Math.round(performance.now() - t0);
+    wait = Math.max(DECODE_EVERY_MS, scan.lastMs * 2);   // a slow phone gets more time between frames
+    scannerStatus(`video playing ${v.videoWidth}x${v.videoHeight} · decoding: ${scan.frames} frames, last ${scan.lastMs} ms`);
     if (text !== null) {
       const code = scan.opts.accept(text);
       if (code) {
@@ -247,55 +297,81 @@ function scanLoop() {
         onResult(code);
         return;
       }
-      scannerStatus(scan.opts.wrongKindHint || "That is not the right label.");
+      scannerHint(scan.opts.wrongKindHint || "That is not the right label.");
     }
+  } else {
+    scannerStatus(`camera started · waiting for video frames (readyState ${v.readyState})`);
   }
-  scan.timer = setTimeout(scanLoop, 120);
+  scan.timer = setTimeout(() => scanLoop(run), wait);   // yield to the page between frames
+}
+
+function startDecoding(run) {
+  document.getElementById("liveScannerTap").hidden = true;
+  scannerHint("Point the camera at the label");
+  scan.frames = 0;
+  scanLoop(run);
+}
+
+async function tapToPlay() {
+  const run = scan.run;
+  const result = await playWithTimeout(scan.video, PLAY_TIMEOUT_MS);
+  if (run !== scan.run) return;
+  if (result === "playing") startDecoding(run);
+  else scannerError({ name: "VideoPlayError", message: result === "blocked" ? "the phone blocked the video" : "no video after the tap" });
 }
 
 async function startCamera(deviceId) {
+  const run = ++scan.run;
   stopStream();
   scan.done = false;
   document.getElementById("liveScannerError").hidden = true;
   document.getElementById("liveScannerRetry").hidden = true;
+  document.getElementById("liveScannerTap").hidden = true;
   if (typeof ZXing === "undefined") { scannerError({ name: "NoDecoder" }); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { scannerError({ name: "NoMediaDevices" }); return; }
-  scannerStatus("Starting the camera…");
+  scannerHint("Starting the camera…");
+  scannerStatus("asking for the camera");
+  let stream;
   try {
-    scan.stream = await getCameraStream(deviceId || scan.deviceId);
+    stream = await getCameraStream(deviceId || scan.deviceId);
   } catch (e) {
-    scannerError(e);
+    if (run === scan.run) scannerError(e);
     return;
   }
-  if (document.getElementById("liveScannerOverlay").hidden) { stopStream(); return; }  // cancelled while asking
+  if (run !== scan.run) { stream.getTracks().forEach(t => t.stop()); return; }   // cancelled / switched meanwhile
+  scan.stream = stream;
+  const track = stream.getVideoTracks()[0];
+  const settings = (track && track.getSettings && track.getSettings()) || {};
+  scan.deviceId = settings.deviceId || scan.deviceId;
+  scannerStatus(`camera started${track && track.label ? ": " + track.label : ""}`);
   const v = scan.video;
-  v.srcObject = scan.stream;
-  try {
-    await v.play();
-  } catch (e) {
-    stopStream();
-    scannerError({ name: "VideoPlayError", message: (e && (e.message || e.name)) || "unknown" });
-    return;
+  v.srcObject = stream;
+  const result = await playWithTimeout(v, PLAY_TIMEOUT_MS);
+  if (run !== scan.run) return;
+  navigator.mediaDevices.enumerateDevices().then(list => {
+    scan.devices = list.filter(d => d.kind === "videoinput");
+    const sw = document.getElementById("liveScannerSwitch");
+    if (sw) sw.hidden = scan.devices.length < 2;
+  }).catch(() => { /* no list: no switch button */ });
+  if (result === "playing") {
+    startDecoding(run);
+  } else {
+    // Low Power Mode / autoplay rules: the video only starts from a tap
+    scannerHint("");
+    scannerStatus(`camera started · video ${result === "blocked" ? "blocked by the phone" : "did not start"}: tap the button`);
+    document.getElementById("liveScannerTap").hidden = false;
   }
-  const track = scan.stream.getVideoTracks()[0];
-  scan.deviceId = (track && track.getSettings && track.getSettings().deviceId) || scan.deviceId;
-  try {
-    scan.devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
-  } catch (e) { scan.devices = []; }
-  document.getElementById("liveScannerSwitch").hidden = scan.devices.length < 2;
-  scannerStatus("Point the camera at the label");
-  scanLoop();
 }
 
-async function switchCamera() {
+function switchCamera() {
   const next = nextCamera(scan.devices, scan.deviceId);
   if (!next) return;
   scan.deviceId = next.deviceId;
-  await startCamera(next.deviceId);
+  startCamera(next.deviceId);
 }
 
 // opts: { title, accept(raw) -> code | null, wrongKindHint, onResult(code) }
-async function openLiveScanner(opts) {
+function openLiveScanner(opts) {
   try {  // created during the tap, so the beep is allowed later (iPhone)
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     if (audioCtx.state === "suspended") audioCtx.resume();
@@ -304,7 +380,7 @@ async function openLiveScanner(opts) {
   scan.opts = opts;
   document.getElementById("liveScannerTitle").textContent = opts.title || "Scan";
   ov.hidden = false;
-  await startCamera();
+  startCamera();
 }
 
 // A scan field: Bluetooth scanners / typing put the code + Enter in the input; the camera button opens the live scanner.
@@ -326,5 +402,6 @@ function wireScanBox(inputId, cameraButtonId, onCode, accept, title, wrongKindHi
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { normalizeScanText, acceptLpn, acceptLocation, LPN_PATTERN, LOCATION_PATTERN,
-                     pickBackCamera, nextCamera, describeCameraError };
+                     pickBackCamera, nextCamera, describeCameraError, playWithTimeout,
+                     openLiveScanner, closeLiveScanner, scan, PLAY_TIMEOUT_MS };
 }

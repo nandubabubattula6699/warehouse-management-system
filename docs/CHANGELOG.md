@@ -38,6 +38,10 @@ Part 2 only; Allbirds is never touched. Stock changes only through recorded move
   it), camera closes, next step. A camera failure shows the real reason on screen (permission denied, no camera, camera
   busy, in-app browser, no https, or the raw error) with "Try again". The typing / Bluetooth-scanner field stays as a
   fallback; the box photo ("Upload image") is still a normal camera photo.
+  Never hangs: `play()` has a 3 s timeout; if the phone blocks it (iPhone Low Power Mode, autoplay rules) a big "Tap to
+  start camera" button starts the video from the tap. Decoding runs every 200 ms or more on a frame of at most 640 px,
+  pausing between frames. Cancel and Switch sit in a top bar above the video and always work; Cancel stops every camera
+  track, and a camera that starts after Cancel is stopped at once. A small status line shows camera / video / decoding.
 - **Regular QR only:** labels always use a regular QR code; segno would pick a Micro QR for short content such as an
   LPN number, which phone cameras can't read.
 - **Void an LPN** (`/lpn`, admin / manager): only a printed, never-used number, with a required reason; reason, who and
