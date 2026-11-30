@@ -212,6 +212,7 @@ async function loadAdminUsersList() {
   try {
     const res = await fetch("/api/admin/users");
     const users = await res.json();
+    window.__adminUsers = Object.fromEntries(users.map(u => [u.id, u.username]));
     tbody.innerHTML = users.map(u => {
       let statusBadge = "";
       if (u.is_approved === 1) {
@@ -237,16 +238,26 @@ async function loadAdminUsersList() {
           </div>
         `;
 
+      const roleZoneCell = isPrimaryAdmin
+        ? `<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-200 font-bold text-[10px]">${escapeAuthHtml(u.role)}</span>
+           <span class="text-[11px] text-slate-400 ml-1">${escapeAuthHtml(u.assigned_zone)}</span>`
+        : `<div class="flex flex-wrap items-center gap-1.5">
+             <select id="accRole-${u.id}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-[11px] text-white">
+               ${authOptions(ACCESS_ROLES, u.role)}
+             </select>
+             <select id="accZone-${u.id}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-[11px] text-white">
+               ${authOptions(ACCESS_ZONES, u.assigned_zone)}
+             </select>
+             <button onclick="saveUserAccess(${Number(u.id)})" class="bg-sky-500 hover:bg-sky-400 text-slate-950 font-black px-2 py-1 rounded text-[11px]">Save</button>
+           </div>`;
+
       return `
         <tr class="hover:bg-slate-800/40">
           <td class="py-2.5 px-3">
             <div class="font-bold text-white">${escapeAuthHtml(u.full_name)}</div>
             <div class="text-[11px] font-mono text-amber-400">@${escapeAuthHtml(u.username)} ${u.email ? '• ' + escapeAuthHtml(u.email) : ''}</div>
           </td>
-          <td class="py-2.5 px-3 font-mono">
-            <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-200 font-bold text-[10px]">${escapeAuthHtml(u.role)}</span>
-            <span class="text-[11px] text-slate-400 ml-1">${escapeAuthHtml(u.assigned_zone)}</span>
-          </td>
+          <td class="py-2.5 px-3 font-mono">${roleZoneCell}</td>
           <td class="py-2.5 px-3 text-center">${statusBadge}</td>
           <td class="py-2.5 px-3 text-center">${onlineBadge}</td>
           <td class="py-2.5 px-3 text-right">${actionBtns}</td>
@@ -293,7 +304,50 @@ async function updateUserAccessStatus(userId, is_approved) {
 
 async function deleteUserAccount(userId) {
   if (!confirm("Delete this user account?")) return;
-  await fetch(`/api/admin/users/${userId}`, { method: "DELETE" });
+  const res = await fetch(`/api/admin/users/${userId}`, { method: "DELETE" });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    alert(data.detail || "Delete failed.");
+  }
+  loadAdminUsersList();
+}
+
+// Role / zone of an existing user. The zone is enforced on the server for every stock change
+// (Admin is never limited). Values must match app/access.py.
+const ACCESS_ROLES = [
+  ["MANAGER", "Manager"], ["PART_1_LEAD", "Part 1 Lead (Allbirds)"], ["PART_2_LEAD", "Part 2 Lead (VD/VO/ED)"],
+  ["STAFF", "Warehouse Staff"], ["ADMIN", "Admin"],
+];
+const ACCESS_ZONES = [
+  ["ALL_ZONES", "All Zones"], ["PART_1_ALLBIRDS", "Part 1 only: Allbirds"], ["PART_2_VD_VALENTINO", "Part 2 only: VD/VO/ED"],
+];
+
+function authOptions(list, current) {
+  const cur = String(current || "").toUpperCase();
+  let html = list.map(([v, label]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${escapeAuthHtml(label)}</option>`).join("");
+  if (cur && !list.some(([v]) => v === cur)) {
+    html = `<option value="${escapeAuthHtml(cur)}" selected disabled>${escapeAuthHtml(cur)} (unknown: pick one)</option>` + html;
+  }
+  return html;
+}
+
+async function saveUserAccess(userId) {
+  const username = (window.__adminUsers || {})[userId] || `user ${userId}`;
+  const role = document.getElementById(`accRole-${userId}`).value;
+  const assigned_zone = document.getElementById(`accZone-${userId}`).value;
+  const res = await fetch(`/api/admin/users/${userId}/access`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ role, assigned_zone })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    alert(data.detail || "Saving access failed. Nothing was changed.");
+  } else if (data.status === "unchanged") {
+    alert(`@${username}: nothing to change.`);
+  } else {
+    alert(`@${username} is now ${data.role}, ${data.assigned_zone}. Saved and recorded; they were logged out once and get the new rights at their next login.`);
+  }
   loadAdminUsersList();
 }
 

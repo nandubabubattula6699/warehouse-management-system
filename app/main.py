@@ -15,7 +15,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, or_, distinct
 
 from app.database import get_db, require_current_schema, SessionLocal
-from app.models import InventoryItem, StockMovement, WarehouseUser, InboundShipment, InboundShipmentItem
+from app.models import (InventoryItem, StockMovement, WarehouseUser, UserAccessChange, InboundShipment,
+                        InboundShipmentItem)
+from app.access import ROLES, ZONES, require_part2_brand_off_lines, require_part_write
 from app.llm_parser import parse_inbound_documents, DocumentParserError
 from app.auth import (
     SESSION_COOKIE_NAME, hash_password, verify_password,
@@ -369,6 +371,7 @@ def adjust_quantity(
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
     _require_active(item)
+    require_part_write(user, item.warehouse_part, what=f"{item.style} at {item.location}")
 
     new_qty = item.quantity + payload.change_amount
     if new_qty < 0:
@@ -401,6 +404,7 @@ def set_quantity(
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
     _require_active(item)
+    require_part_write(user, item.warehouse_part, what=f"{item.style} at {item.location}")
 
     if payload.new_quantity < 0:
         raise HTTPException(status_code=400, detail="Stock cannot be negative.")
@@ -422,8 +426,8 @@ def set_quantity(
     db.refresh(item)
     return item
 
-@app.post("/api/items", response_model=ItemResponse, status_code=status.HTTP_201_CREATED, dependencies=SUPERVISOR_ONLY)
-def create_item(payload: ItemCreate, db: Session = Depends(get_db)):
+@app.post("/api/items", response_model=ItemResponse, status_code=status.HTTP_201_CREATED)
+def create_item(payload: ItemCreate, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_supervisor)):
     data = payload.model_dump()
     info = build_location_info(
         style=data["style"],
@@ -433,6 +437,8 @@ def create_item(payload: ItemCreate, db: Session = Depends(get_db)):
         row_pos=data.get("row_pos"),
         box_num=data.get("box_num"),
     )
+    require_part2_brand_off_lines(info, what=f"New row {data['style'].strip().upper()}")
+    require_part_write(user, info["warehouse_part"], what=f"New row {data['style'].strip().upper()}")
     data.update({
         "style": data["style"].strip().upper(),
         "brand": info["brand"],
@@ -460,7 +466,7 @@ def create_item(payload: ItemCreate, db: Session = Depends(get_db)):
             quantity_after=new_item.quantity,
             movement_type="NEW_ENTRY",
             reason="Added new inventory location",
-            staff_name="Manager"
+            staff_name=_actor_name(user),
         )
         db.add(m)
         db.commit()
@@ -481,6 +487,7 @@ def _set_active(item_id: int, active: bool, db: Session, user: WarehouseUser) ->
     item = db.query(InventoryItem).filter(InventoryItem.id == item_id).with_for_update().first()
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
+    require_part_write(user, item.warehouse_part, what=f"{item.style} at {item.location}")
     if item.is_active == active:
         return item
     if not active and item.quantity != 0:
@@ -806,8 +813,9 @@ def _build_location(line, section, level, row_pos, box_num, style: str = "") -> 
     return build_location_info(style, line, section, level, row_pos, box_num)["location"]
 
 
-@app.post("/api/sheet-submit", dependencies=SUPERVISOR_ONLY)
-def submit_manager_sheet(payload: SheetSubmitPayload, db: Session = Depends(get_db)):
+@app.post("/api/sheet-submit")
+def submit_manager_sheet(payload: SheetSubmitPayload, db: Session = Depends(get_db),
+                         user: WarehouseUser = Depends(require_supervisor)):
     """
     Process a Manager Sheet (10-25 rows or 1,000+ rows from CSV):
     Supports per-row actions:
@@ -815,6 +823,7 @@ def submit_manager_sheet(payload: SheetSubmitPayload, db: Session = Depends(get_
       - OUT: Deduct pieces from matching location
       - SET: Set exact pieces at location (or create if new)
       - DELETE: refused (409, sheet not saved): rows are never deleted; use SET 0, then Deactivate
+    A user limited to one Part (assigned zone): one line in another Part refuses the WHOLE sheet (403, nothing saved).
     """
     if not payload.rows:
         raise HTTPException(status_code=400, detail="No rows provided in sheet.")
@@ -833,7 +842,7 @@ def submit_manager_sheet(payload: SheetSubmitPayload, db: Session = Depends(get_
     existing_styles_in_sheet = set()
     new_styles_in_sheet = set()
     touched_styles = []
-    staff = (payload.staff_name or "Nandu").strip()
+    staff = _actor_name(user)  # the LOGGED-IN user; payload.staff_name (typed on the page) is ignored
     note = (payload.sheet_note or "Manager Sheet").strip()
 
     try:
@@ -926,6 +935,7 @@ def submit_manager_sheet(payload: SheetSubmitPayload, db: Session = Depends(get_
                         status_code=400,
                         detail=f"Row #{idx}: Style '{style}' ({color}, Size {size}) at {loc_str} was not found in inventory."
                     )
+                require_part_write(user, target.warehouse_part, what=f"Row #{idx} ({style} at {target.location})")
                 if target.quantity < qty:
                     raise HTTPException(
                         status_code=400,
@@ -945,7 +955,13 @@ def submit_manager_sheet(payload: SheetSubmitPayload, db: Session = Depends(get_
                 ))
                 continue
 
-            # Action is IN or SET: stock goes to this spot, so it must be an active location (Part 2, D3)
+            # Action is IN or SET: no VD/VO/ED on a Line; the row's Part now (if it exists) and the spot's Part
+            # must both be the user's.
+            require_part2_brand_off_lines(loc_meta, what=f"Row #{idx} ({style})")
+            require_part_write(user, loc_meta["warehouse_part"],
+                               *([exact_match.warehouse_part] if exact_match else []),
+                               what=f"Row #{idx} ({style} at {loc_str})")
+            # Stock goes to this spot, so it must be an active location (Part 2, D3)
             spot_id = part2_location_id(db, loc_meta, label=f"Row #{idx} ({style}): ")
             if exact_match:
                 exact_match.location_id = spot_id
@@ -1018,8 +1034,10 @@ def submit_manager_sheet(payload: SheetSubmitPayload, db: Session = Depends(get_
                 total_pieces_in += qty
 
         db.commit()
-    except HTTPException:
+    except HTTPException as e:
         db.rollback()
+        if e.status_code in (400, 403) and "Nothing was saved" in str(e.detail):
+            raise HTTPException(status_code=e.status_code, detail=f"{e.detail} Sheet not saved (no line was applied).")
         raise
     except IntegrityError as e:
         db.rollback()
@@ -1108,6 +1126,11 @@ def update_item_full(
     _require_active(item)
     if payload.quantity < 0:
         raise HTTPException(status_code=400, detail="Quantity cannot be negative.")
+    # The row's Part now AND after the edit must both be the user's (no moving a row into another Part).
+    new_meta = build_location_info(payload.style.strip().upper(), _clean_str(payload.line), _clean_str(payload.section),
+                                   _clean_str(payload.level), _clean_str(payload.row_pos), _clean_str(payload.box_num))
+    require_part2_brand_off_lines(new_meta, what=f"{item.style} at {item.location}")
+    require_part_write(user, item.warehouse_part, new_meta["warehouse_part"], what=f"{item.style} at {item.location}")
 
     delta = payload.quantity - item.quantity
     old_loc = item.location
@@ -1158,9 +1181,11 @@ def bulk_delete_items(payload: BulkDeletePayload, db: Session = Depends(get_db))
     )
 
 
-@app.post("/api/styles/rename", dependencies=SUPERVISOR_ONLY)
-def rename_style(payload: StyleRenamePayload, db: Session = Depends(get_db)):
-    """Rename or merge a wrong style code (e.g. 11159 -> A11159) across all locations."""
+@app.post("/api/styles/rename")
+def rename_style(payload: StyleRenamePayload, db: Session = Depends(get_db),
+                 user: WarehouseUser = Depends(require_supervisor)):
+    """Rename or merge a wrong style code (e.g. 11159 -> A11159) across all locations.
+    A user limited to one Part may rename only a style whose rows (active or not) are all in that Part."""
     old_s = payload.old_style.strip().upper()
     new_s = payload.new_style.strip().upper()
     if not old_s or not new_s:
@@ -1168,6 +1193,10 @@ def rename_style(payload: StyleRenamePayload, db: Session = Depends(get_db)):
     items = db.query(InventoryItem).filter(func.upper(InventoryItem.style) == old_s).all()
     if not items:
         raise HTTPException(status_code=404, detail=f"Style '{old_s}' not found in PostgreSQL.")
+    require_part_write(user, *{i.warehouse_part for i in items}, what=f"Rename {old_s}")
+    for item in items:  # renaming rows on a Line to a VD/VO/ED code would put Part 2 styles on a Line
+        require_part2_brand_off_lines(build_location_info(new_s, item.line, item.section, item.level, item.row_pos),
+                                      what=f"Rename {old_s} -> {new_s}")
     for item in items:
         item.style = new_s
     db.query(StockMovement).filter(func.upper(StockMovement.style) == old_s).update(
@@ -1482,6 +1511,21 @@ class AdminUpdateStatusPayload(BaseModel):
     is_approved: int
 
 
+class AdminUpdateAccessPayload(BaseModel):
+    role: str
+    assigned_zone: str
+
+
+def _valid_role_zone(role: Optional[str], zone: Optional[str]) -> tuple:
+    r = (role or "").strip().upper()
+    z = (zone or "").strip().upper()
+    if r not in ROLES:
+        raise HTTPException(status_code=400, detail=f"Unknown role '{r}'. Allowed: {', '.join(ROLES)}.")
+    if z not in ZONES:
+        raise HTTPException(status_code=400, detail=f"Unknown zone '{z}'. Allowed: {', '.join(ZONES)}.")
+    return r, z
+
+
 @app.post("/api/auth/login")
 def login_user(payload: LoginPayload, response: Response, db: Session = Depends(get_db)):
     from datetime import datetime
@@ -1638,13 +1682,14 @@ def admin_create_approved_user(
     uname = payload.username.strip().lower()
     if db.query(WarehouseUser).filter(func.lower(WarehouseUser.username) == uname).first():
         raise HTTPException(status_code=400, detail=f"Username '{uname}' already exists.")
+    role, zone = _valid_role_zone(payload.role or "STAFF", payload.assigned_zone or "ALL_ZONES")
     u = WarehouseUser(
         username=uname,
         email=payload.email.strip().lower() if payload.email and payload.email.strip() else None,
         full_name=payload.full_name.strip(),
         password_hash=hash_password(payload.password),
-        role=(payload.role or "STAFF").upper(),
-        assigned_zone=(payload.assigned_zone or "ALL_ZONES").upper(),
+        role=role,
+        assigned_zone=zone,
         is_approved=1,  # Directly approved by Admin!
         created_at=datetime.utcnow(),
     )
@@ -1672,6 +1717,32 @@ def admin_update_user_status(
     return {"status": "ok", "id": u.id, "is_approved": u.is_approved}
 
 
+@app.post("/api/admin/users/{user_id}/access")
+def admin_update_user_access(
+    user_id: int,
+    payload: AdminUpdateAccessPayload,
+    admin: WarehouseUser = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    """Change the role and/or assigned zone of an EXISTING user, in one save. Recorded in user_access_changes
+    (append-only); the user is logged out once so the new rights apply on their next login."""
+    role, zone = _valid_role_zone(payload.role, payload.assigned_zone)
+    u = db.query(WarehouseUser).filter(WarehouseUser.id == user_id).with_for_update().first()
+    if not u:
+        raise HTTPException(status_code=404, detail="User not found")
+    if role != "ADMIN" and (u.username == "nandu" or u.id == admin.id):
+        raise HTTPException(status_code=400, detail="The primary Admin account and your own account keep the ADMIN role.")
+    if (u.role or "") == role and (u.assigned_zone or "") == zone:
+        return {"status": "unchanged", "id": u.id, "role": u.role, "assigned_zone": u.assigned_zone}
+    db.add(UserAccessChange(user_id=u.id, old_role=u.role or "", new_role=role,
+                            old_zone=u.assigned_zone or "", new_zone=zone, changed_by=admin.id))
+    u.role = role
+    u.assigned_zone = zone
+    u.session_token = None  # logged out once: the next login carries the new rights
+    db.commit()
+    return {"status": "ok", "id": u.id, "role": u.role, "assigned_zone": u.assigned_zone, "logged_out": True}
+
+
 @app.delete("/api/admin/users/{user_id}")
 def admin_delete_user(
     user_id: int,
@@ -1683,17 +1754,22 @@ def admin_delete_user(
         raise HTTPException(status_code=404, detail="User not found")
     if u.username == "nandu":
         raise HTTPException(status_code=400, detail="Cannot delete primary Admin account.")
+    if db.query(UserAccessChange).filter(or_(UserAccessChange.user_id == u.id,
+                                            UserAccessChange.changed_by == u.id)).first():
+        raise HTTPException(status_code=409, detail=(
+            f"@{u.username} has recorded access changes, which are kept. Use Revoke instead of Delete."))
     db.delete(u)
     db.commit()
     return {"status": "ok"}
 
 
-@app.post("/api/receiving", dependencies=LOGIN_REQUIRED)
-def receive_stock(payload: ReceivingPayload, db: Session = Depends(get_db)):
+@app.post("/api/receiving")
+def receive_stock(payload: ReceivingPayload, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_user)):
     """
-    Dedicated Inbound Stock Receiving Endpoint for Manager & Admin.
+    Inbound Stock Receiving (any logged-in user, STAFF included; limited by the user's assigned zone).
     Checks in incoming inventory, creates or merges into shelf location,
-    and logs a StockMovement audit record with type 'RECEIVING'.
+    and logs a StockMovement audit record with type 'RECEIVING' under the LOGGED-IN user's name
+    (payload.staff_name is ignored).
     """
     style = payload.style.strip().upper()
     if not style:
@@ -1705,7 +1781,7 @@ def receive_stock(payload: ReceivingPayload, db: Session = Depends(get_db)):
     section = payload.section.strip() if payload.section and payload.section.strip() else None
     level = payload.level.strip() if payload.level and payload.level.strip() else None
     box_num = payload.box_num.strip() if payload.box_num and payload.box_num.strip() else None
-    staff = (payload.staff_name or "Warehouse Manager").strip()
+    staff = _actor_name(user)
     po = (payload.po_number or "").strip()
     notes = (payload.notes or "").strip()
     reason = f"Inbound Receiving PO: {po}" if po else (notes or "Inbound Stock Receiving")
@@ -1733,6 +1809,9 @@ def receive_stock(payload: ReceivingPayload, db: Session = Depends(get_db)):
         target = q.filter(func.coalesce(InventoryItem.box_num, "") == loc_meta["box_num"]).first()
     else:
         target = q.first()
+    require_part2_brand_off_lines(loc_meta, what=f"Receiving {style}")
+    require_part_write(user, loc_meta["warehouse_part"], *([target.warehouse_part] if target else []),
+                       what=f"Receiving {style} at {loc_meta['location']}")
     spot_id = part2_location_id(db, loc_meta)
 
     if target:
@@ -1882,6 +1961,7 @@ def create_inbound_shipment(payload: InboundShipmentCreate, db: Session = Depend
             row_pos=row_clean,
             box_num=box_clean
         )
+        require_part2_brand_off_lines(loc_meta, what=f"Inbound line {style_clean}")
 
         item_row = InboundShipmentItem(
             shipment_id=shipment.id,
@@ -2009,6 +2089,7 @@ def approve_inbound_shipment(
             row_pos=it.row_pos,
             box_num=it.box_num
         )
+        require_part2_brand_off_lines(loc_meta, what=f"{it.style.upper()} (shipment not approved)")
 
         q = db.query(InventoryItem).filter(
             ACTIVE_ITEM,

@@ -22,7 +22,7 @@ from tests.conftest import ROOT, TEST_DB_URL, _ensure_database_exists
 MIGR_DB_URL = urlunsplit(urlsplit(TEST_DB_URL)._replace(path="/warehouse_migrations_test"))
 assert urlsplit(MIGR_DB_URL).path.endswith("_test")  # same local *_test safety rule as conftest
 
-HEAD = "0007"
+HEAD = "0008"
 
 
 def test_models_match_migrated_schema():
@@ -348,3 +348,63 @@ def test_0004_downgrade_refuses_while_rows_are_linked(migr_engine):
     r = _alembic("downgrade", "0003", ok=False)
     assert r.returncode != 0 and "Downgrade 0004 refused" in r.stderr
     assert _alembic("current").stdout.strip().startswith("0004")
+
+
+def _users_snapshot(eng):
+    with eng.connect() as conn:
+        return conn.execute(text("SELECT id, username, role, assigned_zone, is_approved FROM warehouse_users "
+                                 "ORDER BY id")).fetchall()
+
+
+def test_0008_adds_access_record_without_changing_any_row(migr_engine):
+    """0008 only adds the empty user_access_changes table: no user, inventory or history row changes.
+    Round trip 0004 -> 0008 -> 0004 -> 0008 (through the receiving migrations 0005-0007)."""
+    _alembic("upgrade", "0004")
+    with migr_engine.begin() as conn:
+        conn.execute(text("INSERT INTO warehouse_users (username, full_name, password_hash, role, assigned_zone, "
+                          "is_approved) VALUES ('ronaldo', 'R', 'x', 'MANAGER', 'ALL_ZONES', 1), "
+                          "('odd', 'O', 'x', 'STAFF', 'SOMETHING_OLD', 1)"))
+        _insert_line_cartons(conn)
+        _insert_p2(conn, "VDBP-039", 24)
+    users_before, line_before = _users_snapshot(migr_engine), _line_snapshot(migr_engine)
+
+    _alembic("upgrade", "head")
+    assert _users_snapshot(migr_engine) == users_before  # an unknown old zone is left as it is
+    assert _line_snapshot(migr_engine) == line_before
+    with migr_engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM user_access_changes")).scalar() == 0
+
+    _alembic("downgrade", "0007")
+    assert not inspect(migr_engine).has_table("user_access_changes")
+    assert inspect(migr_engine).has_table("lpns")  # 0008's downgrade touches only its own table
+    _alembic("downgrade", "0004")
+    assert _alembic("current").stdout.strip().startswith("0004")
+    assert _users_snapshot(migr_engine) == users_before
+    assert _line_snapshot(migr_engine) == line_before
+
+    _alembic("upgrade", "head")
+    assert f"{HEAD} (head)" in _alembic("current").stdout
+    assert inspect(migr_engine).has_table("user_access_changes")
+    assert _users_snapshot(migr_engine) == users_before and _line_snapshot(migr_engine) == line_before
+
+
+def test_0008_record_is_append_only_and_checks_new_values(migr_engine):
+    _alembic("upgrade", "head")
+    ins = ("INSERT INTO user_access_changes (user_id, old_role, new_role, old_zone, new_zone, changed_by) "
+           "VALUES (1, 'MANAGER', :role, 'ALL_ZONES', :zone, 1)")
+    with migr_engine.begin() as conn:
+        conn.execute(text("INSERT INTO warehouse_users (username, full_name, password_hash, role, assigned_zone, "
+                          "is_approved) VALUES ('a', 'A', 'x', 'ADMIN', 'ALL_ZONES', 1)"))
+        conn.execute(text(ins), {"role": "MANAGER", "zone": "PART_1_ALLBIRDS"})
+    for role, zone in (("BOSS", "ALL_ZONES"), ("MANAGER", "PART_3")):
+        with pytest.raises(Exception, match="ck_user_access_changes"):
+            with migr_engine.begin() as conn:
+                conn.execute(text(ins), {"role": role, "zone": zone})
+    for stmt in ("UPDATE user_access_changes SET new_zone = 'ALL_ZONES'", "DELETE FROM user_access_changes",
+                 "TRUNCATE user_access_changes"):
+        with pytest.raises(Exception, match="append-only"):
+            with migr_engine.begin() as conn:
+                conn.execute(text(stmt))
+    r = _alembic("downgrade", "0007", ok=False)
+    assert r.returncode != 0 and "Downgrade 0008 refused" in r.stderr
+    assert f"{HEAD} (head)" in _alembic("current").stdout

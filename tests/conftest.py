@@ -79,12 +79,13 @@ from app.models import WarehouseUser  # noqa: E402
 
 TABLES = ["stock_movements", "location_changes", "receipt_box_changes", "receipt_box_lines", "receipt_boxes", "receipt_expected_lines",
           "receipt_files", "receipts", "lpn_reprints", "lpns", "lpn_label_batches", "inventory_items", "locations",
-          "inbound_shipment_items", "inbound_shipments", "warehouse_users", "warehouse_locations"]
+          "user_access_changes", "inbound_shipment_items", "inbound_shipments", "warehouse_users", "warehouse_locations"]
 # Append-only / never-delete guards, switched off only while the test cleanup truncates (production never does this).
 GUARD_TRIGGERS = [("location_changes", "trg_location_changes_append_only"), ("lpns", "trg_lpns_guard"),
                   ("lpns", "trg_lpns_no_truncate"),
                   ("receipt_box_changes", "trg_receipt_box_changes_append_only"),
-                  ("lpn_reprints", "trg_lpn_reprints_append_only")]
+                  ("lpn_reprints", "trg_lpn_reprints_append_only"),
+                  ("user_access_changes", "trg_user_access_changes_append_only")]
 
 PASSWORD = "Correct-Horse-Battery-9"
 
@@ -129,13 +130,14 @@ def db():
         s.close()
 
 
-def make_user(db, username: str, role: str = "STAFF", approved: int = 1, full_name: str | None = None):
+def make_user(db, username: str, role: str = "STAFF", approved: int = 1, full_name: str | None = None,
+              zone: str = "ALL_ZONES"):
     u = WarehouseUser(
         username=username,
         full_name=full_name or f"{username.title()} Person",
         password_hash=hash_password(PASSWORD),
         role=role,
-        assigned_zone="ALL_ZONES",
+        assigned_zone=zone,
         is_approved=approved,
     )
     db.add(u)
@@ -150,8 +152,8 @@ def anon():
     return TestClient(app)
 
 
-def _logged_in(db, username, role):
-    make_user(db, username, role=role)
+def _logged_in(db, username, role, zone="ALL_ZONES"):
+    make_user(db, username, role=role, zone=zone)
     c = TestClient(app)
     r = c.post("/api/auth/login", json={"username": username, "password": PASSWORD})
     assert r.status_code == 200, r.text

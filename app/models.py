@@ -2,6 +2,7 @@ from datetime import datetime
 from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Column, Date, Integer, LargeBinary, String, DateTime,
                         ForeignKey, Identity, Index, Text, UniqueConstraint, false, func, text, true)
 from sqlalchemy.orm import relationship
+from .access import ACCESS_CHANGE_CHECKS
 from .database import Base
 from .inventory_slots import ACTIVE_SLOT_EXPRESSIONS, ACTIVE_SLOT_INDEX, ACTIVE_SLOT_WHERE
 from .location_codes import ITEM_LOCATION_CHECK, ITEM_LOCATION_CHECK_NAME, LOCATION_CHANGE_ACTIONS_CHECK, LOCATION_CHECKS
@@ -363,7 +364,8 @@ class WarehouseUser(Base):
     """
     User accounts & access control for Warehouse OS:
       - role: ADMIN | MANAGER | PART_1_LEAD | PART_2_LEAD | STAFF
-      - assigned_zone: ALL_ZONES | PART_1_ALLBIRDS | PART_2_VD_VALENTINO
+      - assigned_zone: ALL_ZONES | PART_1_ALLBIRDS | PART_2_VD_VALENTINO (ENFORCED on every stock write,
+        except for ADMIN: see app/access.py)
       - is_approved: 1 (Approved/Active), 0 (Pending Admin Approval), -1 (Revoked/Blocked)
     """
     __tablename__ = "warehouse_users"
@@ -379,6 +381,22 @@ class WarehouseUser(Base):
     session_token = Column(String(128), index=True, nullable=True)
     last_seen_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class UserAccessChange(Base):
+    """Append-only (DB trigger, migration 0008): every role / zone change an admin made on an existing user."""
+    __tablename__ = "user_access_changes"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    user_id = Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    old_role = Column(String(50), nullable=False)
+    new_role = Column(String(50), nullable=False)
+    old_zone = Column(String(80), nullable=False)
+    new_zone = Column(String(80), nullable=False)
+    changed_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    changed_by = Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=False, index=True)
+
+    __table_args__ = tuple(CheckConstraint(sql, name=name) for name, sql in ACCESS_CHANGE_CHECKS.items())
 
 
 class InboundShipment(Base):

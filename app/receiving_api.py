@@ -11,12 +11,25 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.access import require_part_write
 from app.auth import get_optional_user, require_supervisor, require_user
 from app.database import get_db
 from app.models import Lpn, LpnLabelBatch, Receipt, ReceiptFile, WarehouseUser
 
 router = APIRouter()
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+
+
+# Everything these pages CHANGE is Part 2 (LPNs, receipts, boxes, approval into R-RECV, put-away to Part 2 spots).
+# A user whose assigned zone is Part 1 only gets 403 on every change; reading is not limited.
+def part2_user(user: WarehouseUser = Depends(require_user)) -> WarehouseUser:
+    require_part_write(user, "PART_2", what="Receiving (Part 2)")
+    return user
+
+
+def part2_supervisor(user: WarehouseUser = Depends(require_supervisor)) -> WarehouseUser:
+    require_part_write(user, "PART_2", what="Receiving (Part 2)")
+    return user
 
 
 def actor_name(user: WarehouseUser) -> str:
@@ -45,7 +58,7 @@ def lpn_page(request: Request, db: Session = Depends(get_db)):
 
 @router.post("/api/lpn/batches")
 def issue_lpn_batch(payload: LpnIssuePayload, db: Session = Depends(get_db),
-                    user: WarehouseUser = Depends(require_supervisor)):
+                    user: WarehouseUser = Depends(part2_supervisor)):
     """Issue the next `count` LPN numbers, recorded as PRINTED (printed, not used)."""
     from app.lpn import issue_range, lpn_code
     batch = issue_range(db, payload.count, user.id)
@@ -70,7 +83,7 @@ def list_lpn_batches(db: Session = Depends(get_db), user: WarehouseUser = Depend
 
 
 @router.post("/api/lpn/batches/{batch_id}/print")
-def lpn_batch_labels(batch_id: int, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_supervisor)):
+def lpn_batch_labels(batch_id: int, db: Session = Depends(get_db), user: WarehouseUser = Depends(part2_supervisor)):
     """The 4x6 labels of one batch, handed out ONCE (who / when recorded). Afterwards: reprint single numbers."""
     from app.location_labels import build_lpn_labels_pdf, label_settings
     from app.lpn import print_batch_once
@@ -89,7 +102,7 @@ class LpnReprintPayload(BaseModel):
 
 @router.post("/api/lpn/reprint")
 def lpn_reprint(payload: LpnReprintPayload, db: Session = Depends(get_db),
-                user: WarehouseUser = Depends(require_supervisor)):
+                user: WarehouseUser = Depends(part2_supervisor)):
     """Reprint specific printed, never-used numbers (reason required; recorded per number). Labels say REPRINT."""
     from app.location_labels import build_lpn_labels_pdf, label_settings
     from app.lpn import reprint
@@ -107,7 +120,7 @@ class LpnVoidPayload(BaseModel):
 
 @router.post("/api/lpn/{code}/void")
 def void_lpn_label(code: str, payload: LpnVoidPayload, db: Session = Depends(get_db),
-                   user: WarehouseUser = Depends(require_supervisor)):
+                   user: WarehouseUser = Depends(part2_supervisor)):
     """Burn a printed, never-used LPN (reason, who, when stored). Used or void numbers are refused."""
     from app.lpn import void_lpn
     lpn = void_lpn(db, code, payload.reason, user.id)
@@ -181,7 +194,7 @@ def receipt_page(receipt_id: int, request: Request, db: Session = Depends(get_db
 
 
 @router.post("/api/receipts")
-def start_receipt(payload: ReceiptCreatePayload, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_user)):
+def start_receipt(payload: ReceiptCreatePayload, db: Session = Depends(get_db), user: WarehouseUser = Depends(part2_user)):
     """Start a receipt: the PO number; the date is today (database clock)."""
     from app.receipts import create_receipt
     receipt = create_receipt(db, payload.po_number, user.id)
@@ -213,7 +226,7 @@ def get_receipt_detail(receipt_id: int, db: Session = Depends(get_db), user: War
 
 @router.post("/api/receipts/{receipt_id}/files")
 def upload_receipt_file(receipt_id: int, payload: ReceiptFilePayload, db: Session = Depends(get_db),
-                        user: WarehouseUser = Depends(require_user)):
+                        user: WarehouseUser = Depends(part2_user)):
     """Packing list (CSV / XLSX, parsed into expected lines; refused if unreadable) or BOL (kept as attachment)."""
     from app.receipts import add_file, get_receipt
     receipt = get_receipt(db, receipt_id, for_update=True)
@@ -256,7 +269,7 @@ class BoxConfirmPayload(BaseModel):
 
 @router.post("/api/receipts/{receipt_id}/photo-read")
 def read_photo(receipt_id: int, payload: PhotoReadPayload, db: Session = Depends(get_db),
-               user: WarehouseUser = Depends(require_user)):
+               user: WarehouseUser = Depends(part2_user)):
     """READ ONLY: the photo reader's style / color / size / qty for a box photo (nothing is saved yet)."""
     from app.receipts import get_receipt, read_box_photo, require_open
     require_open(get_receipt(db, receipt_id))
@@ -265,7 +278,7 @@ def read_photo(receipt_id: int, payload: PhotoReadPayload, db: Session = Depends
 
 @router.post("/api/receipts/{receipt_id}/boxes")
 def confirm_receipt_box(receipt_id: int, payload: BoxConfirmPayload, db: Session = Depends(get_db),
-                        user: WarehouseUser = Depends(require_user)):
+                        user: WarehouseUser = Depends(part2_user)):
     """Confirm one box: its rows, the photo (if any); the LPN becomes USED. All or nothing."""
     from app.receipts import confirm_box, get_receipt
     receipt = get_receipt(db, receipt_id, for_update=True)
@@ -298,7 +311,7 @@ def receipt_compare(receipt_id: int, db: Session = Depends(get_db), user: Wareho
 
 
 @router.post("/api/receipts/{receipt_id}/finish")
-def finish(receipt_id: int, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_user)):
+def finish(receipt_id: int, db: Session = Depends(get_db), user: WarehouseUser = Depends(part2_user)):
     """Close the receipt for scanning (who / when recorded). Stock does not change until a supervisor approves."""
     from app.receipts import finish_receipt, get_receipt
     receipt = get_receipt(db, receipt_id, for_update=True)
@@ -326,7 +339,7 @@ class ApprovePayload(BaseModel):
 
 @router.post("/api/receipts/{receipt_id}/approve")
 def approve(receipt_id: int, payload: ApprovePayload, db: Session = Depends(get_db),
-            user: WarehouseUser = Depends(require_supervisor)):
+            user: WarehouseUser = Depends(part2_supervisor)):
     """Supervisor: add every box row to Part 2 stock at R-RECV (RECEIPT movements). All or nothing."""
     from app.receipts import approve_receipt, get_receipt
     receipt = get_receipt(db, receipt_id, for_update=True)
@@ -357,7 +370,7 @@ def putaway_check(code: str, db: Session = Depends(get_db), user: WarehouseUser 
 
 
 @router.post("/api/putaway")
-def do_putaway(payload: PutawayPayload, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_user)):
+def do_putaway(payload: PutawayPayload, db: Session = Depends(get_db), user: WarehouseUser = Depends(part2_user)):
     """Move one box from R-RECV to the scanned storage spot (recorded PUTAWAY_OUT / PUTAWAY_IN). All or nothing."""
     from app.receipts import putaway
     result = putaway(db, payload.lpn, payload.location, user.id, actor_name(user))
@@ -376,7 +389,7 @@ class BoxRemovePayload(BaseModel):
 
 @router.put("/api/receipts/{receipt_id}/boxes/{box_id}")
 def edit_receipt_box(receipt_id: int, box_id: int, payload: BoxEditPayload, db: Session = Depends(get_db),
-                     user: WarehouseUser = Depends(require_user)):
+                     user: WarehouseUser = Depends(part2_user)):
     """Replace a box's rows while the receipt is OPEN (old rows kept, change recorded)."""
     from app.receipts import edit_box, get_receipt
     receipt = get_receipt(db, receipt_id, for_update=True)
@@ -387,7 +400,7 @@ def edit_receipt_box(receipt_id: int, box_id: int, payload: BoxEditPayload, db: 
 
 @router.post("/api/receipts/{receipt_id}/boxes/{box_id}/remove")
 def remove_receipt_box(receipt_id: int, box_id: int, payload: BoxRemovePayload, db: Session = Depends(get_db),
-                       user: WarehouseUser = Depends(require_user)):
+                       user: WarehouseUser = Depends(part2_user)):
     """Remove a box while the receipt is OPEN: kept on record as removed; its LPN goes back to PRINTED."""
     from app.receipts import get_receipt, remove_box
     receipt = get_receipt(db, receipt_id, for_update=True)
