@@ -284,3 +284,21 @@ def receipt_report(receipt_id: int, db: Session = Depends(get_db), user: Warehou
     return Response(content=report_xlsx(db, receipt),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="receipt_{receipt.id}_{safe_po}.xlsx"'})
+
+
+# ----------------------------------------------------------------------------- 5. Approve
+class ApprovePayload(BaseModel):
+    accept_differences: bool = False
+    note: Optional[str] = None
+
+
+@router.post("/api/receipts/{receipt_id}/approve")
+def approve(receipt_id: int, payload: ApprovePayload, db: Session = Depends(get_db),
+            user: WarehouseUser = Depends(require_supervisor)):
+    """Supervisor: add every box row to Part 2 stock at R-RECV (RECEIPT movements). All or nothing."""
+    from app.receipts import approve_receipt, get_receipt
+    receipt = get_receipt(db, receipt_id, for_update=True)
+    result = approve_receipt(db, receipt, user.id, actor_name(user), payload.accept_differences, payload.note)
+    db.commit()
+    db.refresh(receipt)
+    return {**receipt_detail(db, receipt), "approved": result}

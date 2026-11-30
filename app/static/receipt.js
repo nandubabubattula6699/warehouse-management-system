@@ -212,6 +212,33 @@ document.getElementById("finishBtn").addEventListener("click", async () => {
   load();
 });
 
+// ---------------------------------------------------------------- 5. Approve (supervisor)
+let myRole = null;
+getJson("/api/auth/me").then(({ res, data }) => { if (res.ok) { myRole = (data.user.role || "").toUpperCase(); if (receipt) renderApprove(); } });
+
+function renderApprove() {
+  const box = document.getElementById("approveBox");
+  box.hidden = !(receipt.status === "FINISHED" && (myRole === "ADMIN" || myRole === "MANAGER"));
+  if (box.hidden || !comparison) return;
+  document.getElementById("approveDiffNote").textContent = comparison.balanced
+    ? "Everything matches the packing list."
+    : `${comparison.differences.length} line(s) differ from the packing list. Approving means accepting them: write why below.`;
+}
+
+document.getElementById("approveBtn").addEventListener("click", async () => {
+  const note = document.getElementById("approveNote").value.trim();
+  const diffs = comparison && !comparison.balanced;
+  if (diffs && !note) { showToast("Write a note explaining the differences first", "error"); return; }
+  const q = diffs
+    ? `Accept ${comparison.differences.length} difference(s) and approve PO ${receipt.po_number}?\n\n${comparison.received_total} pcs go into stock at R-RECV.`
+    : `Approve PO ${receipt.po_number}?\n\n${comparison ? comparison.received_total : ""} pcs go into stock at R-RECV.`;
+  if (!confirm(q)) return;
+  const { res, data } = await postJson(`/api/receipts/${RECEIPT_ID}/approve`, { accept_differences: !!diffs, note });
+  if (!res.ok) { showToast(data.detail || "Not approved", "error"); return; }
+  showToast(`Approved: ${data.approved.pieces} pcs added at R-RECV. Next: put-away.`, "success");
+  load();
+});
+
 function renderBoxes() {
   document.getElementById("scanSection").hidden = receipt.status !== "OPEN";
   document.getElementById("boxTotals").textContent = `· ${receipt.box_count} box(es), ${receipt.received_pieces} pcs`;

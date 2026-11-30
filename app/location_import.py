@@ -158,6 +158,8 @@ _NUM = re.compile(r"^\d+$")
 def stock_code(row_pos, section, level):
     """The new code of an existing Part 2 inventory row's spot, or None if its values don't form one."""
     row, sec, lvl = (str(v or "").strip().upper() for v in (row_pos, section, level))
+    if row in SPECIAL_TYPES:  # receiving / staging / damage stock is stored with row_pos = the code, no section or level
+        return row if not sec and not lvl else None
     if not _NUM.match(lvl) or int(lvl) < 1:
         return None
     lv = int(lvl)

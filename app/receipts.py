@@ -388,3 +388,91 @@ def report_xlsx(db: Session, receipt) -> bytes:
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+# ----------------------------------------------------------------------------- 5. Approve -> stock at R-RECV
+RECEIVING_CODE = "R-RECV"
+
+
+def _part2_row_at(db: Session, style: str, color: str, size: str, row_pos: str, section, level):
+    """The active Part 2 inventory row for this style / color / size at one spot (no pack size: the receiving rows),
+    locked. None if there is none. Allbirds rows are never matched."""
+    from sqlalchemy import func as sa_func
+
+    from app.models import InventoryItem
+    q = db.query(InventoryItem).filter(
+        InventoryItem.warehouse_part == "PART_2", InventoryItem.is_active.is_(True),
+        sa_func.upper(InventoryItem.style) == style,
+        sa_func.upper(sa_func.coalesce(InventoryItem.color, DEFAULT_COLOR)) == color,
+        sa_func.upper(sa_func.coalesce(InventoryItem.size, DEFAULT_SIZE)) == size,
+        sa_func.coalesce(InventoryItem.row_pos, "") == (row_pos or ""),
+        sa_func.coalesce(InventoryItem.section, "") == (section or ""),
+        sa_func.coalesce(InventoryItem.level, "") == (level or ""),
+    )
+    return q.order_by(sa_func.coalesce(InventoryItem.pcs_per_box, 0), InventoryItem.id).with_for_update().first()
+
+
+def _new_part2_row(db: Session, style, color, size, row_pos, section, level, display=None):
+    """A new, empty Part 2 row at an active location (D3 rules: the spot must be an active location)."""
+    from app.location_engine import build_location_info
+    from app.location_links import part2_location_id
+    from app.models import InventoryItem
+    meta = build_location_info(style, None, section, level, row_pos, None)
+    if meta["warehouse_part"] != "PART_2":
+        raise HTTPException(status_code=409, detail=f"{style} would not be a Part 2 row. Nothing was changed.")
+    loc_id = part2_location_id(db, meta)
+    if loc_id is None:
+        raise HTTPException(status_code=409, detail=f"Location for {row_pos} / {section} / {level} is not an active "
+                                                    "location. Nothing was changed.")
+    item = InventoryItem(style=style, color=color, size=size, brand=meta["brand"], warehouse_part="PART_2",
+                         placement_type=meta["placement_type"], location_code=meta["location_code"],
+                         location=display or meta["location"], line=None, row_pos=meta["row_pos"],
+                         section=meta["section"], level=meta["level"], quantity=0, location_id=loc_id)
+    db.add(item)
+    db.flush()
+    return item
+
+
+def approve_receipt(db: Session, receipt, user_id: int, actor: str, accept_differences: bool, note: str) -> dict:
+    """Caller commits. FINISHED -> APPROVED; every box row is added to Part 2 stock at R-RECV with a RECEIPT movement
+    (one per LPN row). Differences from the packing list must be accepted explicitly with a note (never auto)."""
+    from sqlalchemy import func as sa_func
+
+    from app.models import Location, Lpn, ReceiptBox, ReceiptBoxLine, StockMovement
+    if receipt.status != "FINISHED":
+        raise HTTPException(status_code=409, detail=f"Receipt {receipt.id} is {receipt.status}: only a FINISHED "
+                                                    "receipt can be approved.")
+    cmp = compare(db, receipt.id)
+    note = (note or "").strip()
+    if not cmp["balanced"]:
+        if not accept_differences:
+            raise HTTPException(status_code=409, detail=(
+                f"{len(cmp['differences'])} line(s) differ from the packing list. Review them; to approve anyway, "
+                "accept the differences and write a note. Nothing was changed."))
+        if not note:
+            raise HTTPException(status_code=400, detail="Write a note explaining the accepted differences.")
+    recv = db.query(Location).filter(Location.code == RECEIVING_CODE, Location.is_active.is_(True)).first()
+    if not recv:
+        raise HTTPException(status_code=409, detail="Location R-RECV is not an active location. Nothing was changed.")
+    lines = (db.query(ReceiptBoxLine, Lpn.code).join(ReceiptBox, ReceiptBox.id == ReceiptBoxLine.box_id)
+             .join(Lpn, Lpn.id == ReceiptBox.lpn_id).filter(ReceiptBox.receipt_id == receipt.id)
+             .order_by(ReceiptBox.id, ReceiptBoxLine.line_no).all())
+    pieces = 0
+    for line, lpn_code in lines:
+        item = (_part2_row_at(db, line.style, line.color, line.size, RECEIVING_CODE, None, None)
+                or _new_part2_row(db, line.style, line.color, line.size, RECEIVING_CODE, None, None,
+                                  display="R-RECV • Receiving"))
+        item.quantity += line.qty
+        item.location_id = recv.id
+        db.add(StockMovement(item_id=item.id, style=item.style, change_amount=line.qty, quantity_after=item.quantity,
+                             movement_type="RECEIPT", staff_name=actor,
+                             reason=f"Receipt #{receipt.id} PO {receipt.po_number} · {lpn_code} -> R-RECV"[:255]))
+        db.flush()
+        pieces += line.qty
+    receipt.status = "APPROVED"
+    receipt.approved_at = sa_func.now()
+    receipt.approved_by = user_id
+    receipt.accepted_differences = bool(not cmp["balanced"] and accept_differences)
+    receipt.approval_note = note or None
+    db.flush()
+    return {"lines": len(lines), "pieces": pieces, "accepted_differences": receipt.accepted_differences}
