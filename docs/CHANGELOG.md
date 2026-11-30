@@ -30,11 +30,14 @@ Part 2 only; Allbirds is never touched. Stock changes only through recorded move
   reason required); each reprint is a row in the append-only `lpn_reprints` (who, when, why) and the label says
   REPRINT. Used and voided numbers are never reprinted. Parallel issuing never overlaps (advisory lock + unique numbers;
   tested with two sessions at once).
-- **Live camera scanner** (receipt page and `/putaway`): "Scan with camera" opens the back camera on the page
-  (html5-qrcode 2.3.8 / ZXing, pinned on jsdelivr; works without BarcodeDetector, so iPhone Safari and Android Chrome).
-  It reads QR and Code 128 continuously, ignores labels of the wrong kind (e.g. a location label when an LPN is expected),
-  and on a valid read beeps, vibrates (where the phone allows it), closes the camera and goes to the next step. The typing
-  / Bluetooth-scanner field stays as a fallback. The box photo ("Upload image") is still a normal camera photo.
+- **Live camera scanner** (receipt page and `/putaway`): "Scan with camera" opens a viewfinder on the page: the page's own
+  `<video playsinline muted autoplay>` (needed on iPhone Safari) fed by `getUserMedia`, back camera as a soft preference
+  (`facingMode: {ideal: "environment"}`), falling back to the first back-facing camera from the device list, else any
+  camera; a "Switch camera" button cycles cameras. ZXing (`@zxing/library` 0.21.3, pinned on jsdelivr) decodes QR and
+  Code 128 from the frames. Labels of the wrong kind are ignored. On a valid read: beep, vibrate (where the phone allows
+  it), camera closes, next step. A camera failure shows the real reason on screen (permission denied, no camera, camera
+  busy, in-app browser, no https, or the raw error) with "Try again". The typing / Bluetooth-scanner field stays as a
+  fallback; the box photo ("Upload image") is still a normal camera photo.
 - **Regular QR only:** labels always use a regular QR code; segno would pick a Micro QR for short content such as an
   LPN number, which phone cameras can't read.
 - **Void an LPN** (`/lpn`, admin / manager): only a printed, never-used number, with a required reason; reason, who and

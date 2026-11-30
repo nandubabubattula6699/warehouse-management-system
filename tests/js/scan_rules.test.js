@@ -27,3 +27,33 @@ test("Location: shelf, ground, wall and special codes, as link (QR) or code (Cod
     assert.equal(acceptLocation(bad), null, bad);
   }
 });
+
+const { pickBackCamera, nextCamera, describeCameraError } = require("../../app/static/receiving_common.js");
+
+test("camera choice: first back-facing by label, else the first camera; switch cycles", () => {
+  const cams = [{ deviceId: "f", label: "Front Camera" }, { deviceId: "b1", label: "Back Ultra Wide Camera" },
+                { deviceId: "b2", label: "camera2 0, facing back" }];
+  assert.equal(pickBackCamera(cams).deviceId, "b1");
+  assert.equal(pickBackCamera([{ deviceId: "x", label: "" }, { deviceId: "y", label: "" }]).deviceId, "x");  // no labels
+  assert.equal(pickBackCamera([{ deviceId: "r", label: "Rückkamera" }]).deviceId, "r");
+  assert.equal(pickBackCamera([]), null);
+  assert.equal(nextCamera(cams, "b1").deviceId, "b2");
+  assert.equal(nextCamera(cams, "b2").deviceId, "f");
+  assert.equal(nextCamera(cams, "unknown").deviceId, "f");
+  assert.equal(nextCamera([], "x"), null);
+});
+
+test("camera errors are shown as plain reasons, never a black screen", () => {
+  const safari = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) Version/18.1 Mobile Safari/604.1", isSecureContext: true };
+  const instagram = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1) Instagram 350.0", isSecureContext: true };
+  assert.match(describeCameraError({ name: "NotAllowedError" }, safari), /permission denied/i);
+  assert.match(describeCameraError({ name: "NotAllowedError" }, instagram), /in-app browser/i);
+  assert.match(describeCameraError({ name: "NoMediaDevices" }, instagram), /in-app browser/i);
+  assert.match(describeCameraError({ name: "NoMediaDevices" }, { ...safari, isSecureContext: false }), /https/);
+  assert.match(describeCameraError({ name: "NotFoundError" }, safari), /No camera found/);
+  assert.match(describeCameraError({ name: "OverconstrainedError" }, safari), /No camera found/);
+  assert.match(describeCameraError({ name: "NotReadableError" }, safari), /busy/);
+  assert.match(describeCameraError({ name: "VideoPlayError", message: "The request is not allowed" }, safari), /could not play/);
+  assert.match(describeCameraError({ name: "NoDecoder" }, safari), /could not load/);
+  assert.equal(describeCameraError({ name: "TypeError", message: "boom" }, safari), "Camera error: TypeError: boom");
+});
