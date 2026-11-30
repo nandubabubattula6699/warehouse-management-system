@@ -1,5 +1,63 @@
 # Changelog
 
+## Part 2 locations, step B (branch `feature/part2-locations`, not deployed)
+
+- Migration `0004`: new table `locations` (Part 2 location master) and an empty, nullable `inventory_items.location_id`.
+  - Codes: shelf `R<row>-S<section>-L<level>`, ground `R<row>-GF-L<level>` / `R<row>-GB-L<level>`, wall `W-SF-L<level>` /
+    `W-SB-L<level>` (no section numbers), special `R-RECV` / `R-STAGE` / `R-DAMAGE`. Check constraints keep every code equal to
+    its coordinates (`app/location_codes.py`); every storage spot has a level >= 1; codes unique; `created_by` required.
+  - `location_id` can only be set on Part 2 rows (DB check), so Allbirds can never be linked. FK is `ON DELETE RESTRICT`.
+  - Creates no locations and changes no inventory row. Downgrade refuses while any row is linked.
+  - `location_changes`: append-only record (DB trigger refuses UPDATE / DELETE / TRUNCATE) of every create / deactivate /
+    reactivate, with who, when and the source file.
+
+## Part 2 locations, steps D0-D3 (same branch, not deployed)
+
+- D0 (`/locations` step 4, admin): deactivate active Part 2 rows at qty 0, preview first. Rows at spots that no longer
+  exist are always included; rows at 0 at spots that still exist (e.g. "to be counted") only when ticked. Each row gets a
+  recorded `DEACTIVATE` movement. Rows with stock and Allbirds rows are never included.
+- D1/D2 (`/locations` step 5, admin): match report (also as CSV) of active Part 2 rows to active locations; apply links
+  exactly the report: `location_id` set, a recorded 0-pc `LOCATION_LINK` movement per row. Refused while any row with stock
+  has no spot (or is linked elsewhere), or when the report is stale (409). No quantity changes.
+- D2 undo (`/locations` step 6, admin): unlink a whole D2 link run (default: the last one) or every row at one location
+  code; preview first. Each row gets a recorded 0-pc `LOCATION_UNLINK` movement; quantities never change. A run undo skips
+  rows edited or moved since that run (listed). Each D2 run now writes its run id into the `LOCATION_LINK` reasons
+  ("Linked to location R4-S21-L1 [link run 3f2a9c1b7d10]"). API: `GET /api/locations/unlink/runs`, `GET .../unlink/preview`,
+  `POST .../unlink/apply`.
+- D3: Part 2 create, edit, sheet IN/SET, receiving, inbound approval and reactivate resolve the spot and set
+  `location_id`. With `PART2_LOCATIONS_ENFORCED=1` a spot that is not an active location is refused with a 409 naming the
+  spot (a sheet is not saved at all). Off by default until D2 is done. Allbirds is never checked or linked.
+- API (ADMIN only): `GET /api/locations/empty-rows/preview`, `POST .../empty-rows/apply`, `GET /api/locations/link/preview`,
+  `GET .../link/report.csv`, `POST .../link/apply`.
+- Deploy steps: `docs/DEPLOY_PART2_LOCATIONS.md` (staging sets `LOCATION_LABEL_BASE_URL` to the staging address).
+
+## Part 2 locations, step E (same branch, not deployed)
+
+- Zebra label PDF, one label per page: `GET /api/locations/labels.pdf?code=R3-S5-L2` | `?row=3` (or `WALL`, `SPECIAL`) |
+  `?all=true`; active spots only; ADMIN or MANAGER. Print buttons on `/locations`.
+- Label (default 4x6 portrait, same roll as Allbirds): the code large on top, the description and "PART 2", a line, a large
+  QR (link ending with the code) with "QR: phone camera", and at the bottom a Code 128 barcode of the code only with the
+  code and "Barcode: scanner gun" under it. Bars are whole 203-dpi printer dots with quiet zones. `4x2` gives a compact
+  landscape layout (QR left, code + barcode right).
+- Settings (env): `LOCATION_LABEL_SIZE` (default `4x6`), `LOCATION_LABEL_QR` (default `{base}/loc/{code}`; `{code}` = plain
+  code), `LOCATION_LABEL_BASE_URL` (default production, `https://alexander-warehouse.up.railway.app`).
+- Scan / lookup: `/loc/<code>` (what the QR opens) and `/loc` with a scan box for scanner guns; any logged-in user, read only.
+  Accepts the QR link, the plain code from the barcode, or a typed code. Shows the active Part 2 rows at that spot (matched by the old
+  row/section/level values until stock is linked in step D). Not logged in: login, then back to the same spot.
+
+## Part 2 locations, step C (same branch, not deployed)
+
+- Admin page `/locations`: choose the row-size workbook (step A format) → **Preview** (reads only) → **Apply exactly this
+  preview**. Choosing the file saves nothing.
+- Apply refuses (nothing changed) when: a line is not marked OK; a number is invalid; an unknown special spot is listed; a
+  spot that would be deactivated still holds stock; or the locations changed since the preview (plan hash, 409). Imports are
+  serialized by an advisory lock and run in one transaction.
+- Spots are created, deactivated or reactivated, never deleted; every change is a `location_changes` row with the admin's id.
+- Stock that sits at spots outside the table is listed, never guessed. No inventory row or movement is touched; Allbirds is
+  not read.
+- API (ADMIN only): `POST /api/locations/import/preview`, `POST /api/locations/import/apply`, `GET /api/locations/summary`.
+- New dependency: `openpyxl` (reads the .xlsx).
+
 ## Phase 1b: foundation (branch `phase-1b-foundation`)
 
 - **Alembic**

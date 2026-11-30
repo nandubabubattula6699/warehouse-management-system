@@ -191,3 +191,23 @@ class InboundApprovePayload(BaseModel):
 class InboundRejectPayload(BaseModel):
     rejected_by: Optional[str] = "Nandu (Admin)"
     reason: str
+
+class LocationImportPayload(BaseModel):
+    """Row-size workbook (.xlsx) as base64. plan_hash is required to apply: it must match the preview."""
+    filename: str
+    data_base64: str
+    plan_hash: Optional[str] = None
+
+class EmptyRowsApplyPayload(BaseModel):
+    """D0: plan_hash from the preview; include_ids = ticked rows from the 'at existing locations' list."""
+    plan_hash: str
+    include_ids: List[int] = []
+
+class LinkApplyPayload(BaseModel):
+    plan_hash: str
+
+class UnlinkApplyPayload(BaseModel):
+    """Undo links: exactly one of run (a D2 link run id) or code (a location code), plus the preview's plan_hash."""
+    plan_hash: str
+    run: Optional[str] = None
+    code: Optional[str] = None
