@@ -6,7 +6,7 @@
   <title>Alexander Warehouse OS - Put-away</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=36.0">
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <link rel="stylesheet" href="/static/styles.css?v=36.0">
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
@@ -21,18 +21,14 @@
     <section id="stepLpn" class="bg-slate-900 border border-amber-500/40 rounded-2xl p-5 space-y-3">
       <h2 class="text-sm font-bold uppercase text-amber-300">1. Scan the box label (LPN)</h2>
       <input id="lpnInput" type="text" placeholder="LPN00000001" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-4 text-xl font-mono uppercase" autofocus>
-      <label class="flex items-center justify-center gap-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-xl px-4 py-4 font-bold cursor-pointer">
-        📷 Scan QR with the camera <input id="lpnCamera" type="file" accept="image/*" capture="environment" class="hidden">
-      </label>
+      <button id="lpnScanBtn" type="button" class="flex items-center justify-center gap-2 w-full bg-sky-600 hover:bg-sky-500 text-white rounded-xl px-4 py-4 text-base font-black">📷 Scan with camera</button>
     </section>
     <section id="stepLoc" class="bg-slate-900 border border-sky-500/40 rounded-2xl p-5 space-y-3" hidden>
       <div class="flex items-baseline justify-between"><span id="boxLpn" class="text-2xl font-black font-mono"></span><span id="boxPo" class="text-xs text-slate-400"></span></div>
       <div id="boxLines" class="text-sm text-slate-200 space-y-0.5"></div>
       <h2 class="text-sm font-bold uppercase text-sky-300 pt-2">2. Scan the shelf location label</h2>
       <input id="locInput" type="text" placeholder="R3-S5-L2" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-4 text-xl font-mono uppercase">
-      <label class="flex items-center justify-center gap-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-xl px-4 py-4 font-bold cursor-pointer">
-        📷 Scan QR with the camera <input id="locCamera" type="file" accept="image/*" capture="environment" class="hidden">
-      </label>
+      <button id="locScanBtn" type="button" class="flex items-center justify-center gap-2 w-full bg-sky-600 hover:bg-sky-500 text-white rounded-xl px-4 py-4 text-base font-black">📷 Scan with camera</button>
       <div id="moveBox" class="space-y-2" hidden>
         <div class="text-center text-lg">Move to <span id="targetLoc" class="font-black font-mono text-sky-300"></span></div>
         <button id="moveBtn" type="button" class="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl px-4 py-5 text-xl font-black">Move box here</button>
@@ -74,14 +70,16 @@
       document.getElementById("targetLoc").textContent = target;
       document.getElementById("moveBox").hidden = false;
     }
-    wireScanBox("lpnInput", "lpnCamera", onLpn);
-    wireScanBox("locInput", "locCamera", onLoc);
+    wireScanBox("lpnInput", "lpnScanBtn", onLpn, acceptLpn, "Scan the box label (LPN)",
+                "That is not a box label (LPN). Point at the box label.");
+    wireScanBox("locInput", "locScanBtn", onLoc, acceptLocation, "Scan the shelf location label",
+                "That is not a location label. Point at the shelf label.");
     document.getElementById("restartBtn").addEventListener("click", restart);
     document.getElementById("moveBtn").addEventListener("click", async () => {
       if (!current || !target) return;
       const { res, data } = await postJson("/api/putaway", { lpn: current.lpn, location: target });
       if (!res.ok) { showToast(data.detail || "Not moved", "error"); return; }
-      showToast(`${data.lpn}: ${data.pieces} pcs moved to ${data.location}`, "success");
+      showToast(`${data.lpn}: ${data.pieces} pcs moved to ${data.location}. Scan the next box.`, "success");
       restart();
     });
   </script>

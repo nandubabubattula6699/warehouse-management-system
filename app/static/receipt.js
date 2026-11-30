@@ -132,7 +132,8 @@ async function onLpn(raw) {
   showStep("methodStep");
 }
 
-wireScanBox("lpnInput", "lpnCamera", onLpn);
+wireScanBox("lpnInput", "lpnScanBtn", onLpn, acceptLpn, "Scan the box label (LPN)",
+            "That is not a box label (LPN). Point at the box label.");
 
 document.getElementById("boxPhoto").addEventListener("change", async (e) => {
   const f = e.target.files[0];
@@ -182,7 +183,7 @@ document.getElementById("confirmBoxBtn").addEventListener("click", async () => {
   const body = { lpn: box.lpn, method: box.method, lines, image_data: box.image_data, vision_result: box.vision_result };
   const { res, data } = await postJson(`/api/receipts/${RECEIPT_ID}/boxes`, body);
   if (!res.ok) { showToast(data.detail || "Box not saved", "error"); return; }
-  showToast(`${data.lpn} saved: ${data.lines.length} row(s), ${data.pieces} pcs`, "success");
+  showToast(`${data.lpn} saved: ${data.lines.length} row(s), ${data.pieces} pcs. Ready for the next box.`, "success");
   box = null;
   showStep("scanStep");
   load();
