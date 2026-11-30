@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Alexander Warehouse OS - Receiving</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=36.0">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=36.0">
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <header class="bg-slate-900 border-b border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-lg font-black tracking-wider uppercase text-white">Receiving · Part 2</h1>
+    <div class="flex gap-2 text-xs">
+      <a href="/putaway" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl font-semibold">Put-away</a>
+      <a href="/" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl font-semibold">Dashboard</a>
+    </div>
+  </header>
+  <main class="max-w-3xl mx-auto px-4 py-6 space-y-6">
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+      <h2 class="text-sm font-bold uppercase text-slate-300">Start a new receipt</h2>
+      <form id="startForm" class="flex flex-wrap gap-2" autocomplete="off">
+        <input id="poInput" type="text" placeholder="PO number" class="flex-1 min-w-[12rem] bg-slate-950 border border-slate-700 rounded-xl px-3 py-3 text-lg font-mono uppercase" required>
+        <button type="submit" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-5 py-3 rounded-xl text-base">Start</button>
+      </form>
+      <p class="text-xs text-slate-400">The date is set automatically. Packing list and BOL can be added on the next screen.</p>
+    </section>
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+      <h2 class="text-sm font-bold uppercase text-slate-300">Receipts</h2>
+      <div id="list" class="space-y-2"></div>
+    </section>
+    <div id="toast" class="fixed bottom-4 right-4 max-w-md px-4 py-3 rounded-xl text-sm font-semibold shadow-xl" hidden></div>
+  </main>
+  <script src="/static/receiving_common.js?v=36.0"></script>
+  <script>
+    const STATUS_CLS = { OPEN: "text-amber-300", FINISHED: "text-sky-300", APPROVED: "text-emerald-300" };
+    async function loadList() {
+      const { res, data } = await getJson("/api/receipts");
+      const box = document.getElementById("list");
+      box.textContent = "";
+      if (!res.ok) { showToast(data.detail || "Could not load", "error"); return; }
+      if (!data.length) { box.appendChild(el("div", "text-xs text-slate-400", "No receipts yet.")); return; }
+      data.forEach(r => {
+        const a = el("a", "flex items-center justify-between gap-3 bg-slate-950 border border-slate-800 hover:border-slate-600 rounded-xl px-4 py-3");
+        a.href = `/receiving/${r.id}`;
+        const left = el("div");
+        left.appendChild(el("div", "font-mono font-bold text-white", `PO ${r.po_number}`));
+        left.appendChild(el("div", "text-xs text-slate-400", `#${r.id} · ${r.receipt_date} · ${r.boxes} box(es) · ${r.created_by || ""}`));
+        a.appendChild(left);
+        a.appendChild(el("div", "text-xs font-bold " + (STATUS_CLS[r.status] || ""), r.status));
+        box.appendChild(a);
+      });
+    }
+    document.getElementById("startForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const po = document.getElementById("poInput").value.trim();
+      if (!po) return;
+      const { res, data } = await postJson("/api/receipts", { po_number: po });
+      if (!res.ok) { showToast(data.detail || "Not started", "error"); return; }
+      window.location.href = `/receiving/${data.id}`;
+    });
+    loadList();
+  </script>
+</body>
+</html>

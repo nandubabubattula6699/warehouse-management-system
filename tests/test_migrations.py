@@ -22,7 +22,7 @@ from tests.conftest import ROOT, TEST_DB_URL, _ensure_database_exists
 MIGR_DB_URL = urlunsplit(urlsplit(TEST_DB_URL)._replace(path="/warehouse_migrations_test"))
 assert urlsplit(MIGR_DB_URL).path.endswith("_test")  # same local *_test safety rule as conftest
 
-HEAD = "0005"
+HEAD = "0006"
 
 
 def test_models_match_migrated_schema():

@@ -1,6 +1,6 @@
 from datetime import datetime
-from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Column, Integer, String, DateTime, ForeignKey, Identity,
-                        Index, Text, UniqueConstraint, func, text, true)
+from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Column, Date, Integer, LargeBinary, String, DateTime,
+                        ForeignKey, Identity, Index, Text, UniqueConstraint, false, func, text, true)
 from sqlalchemy.orm import relationship
 from .database import Base
 from .inventory_slots import ACTIVE_SLOT_EXPRESSIONS, ACTIVE_SLOT_INDEX, ACTIVE_SLOT_WHERE
@@ -88,6 +88,133 @@ class Lpn(Base):
         CheckConstraint(LPN_CODE_CHECK, name="ck_lpns_code"),
         CheckConstraint(LPN_STATUS_CHECK, name="ck_lpns_status"),
         Index("ix_lpns_status", "status"),
+    )
+
+
+def _user_fk(nullable=True):
+    return Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=nullable)
+
+
+def _upper_text_checks(table, cols):
+    return [CheckConstraint(f"{c} = upper(btrim({c})) AND {c} <> ''", name=f"ck_{table}_{c}") for c in cols]
+
+
+class Receipt(Base):
+    """One PO / truck (migration 0006): OPEN -> FINISHED -> APPROVED, with who and when at every step."""
+    __tablename__ = "receipts"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    po_number = Column(String(60), nullable=False)
+    receipt_date = Column(Date, nullable=False, server_default=func.current_date())
+    status = Column(String(12), nullable=False, server_default="OPEN")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_by = _user_fk(nullable=False)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    finished_by = _user_fk()
+    approved_at = Column(DateTime(timezone=True), nullable=True)
+    approved_by = _user_fk()
+    accepted_differences = Column(Boolean, nullable=False, server_default=false())
+    approval_note = Column(Text, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("po_number = btrim(po_number) AND po_number <> ''", name="ck_receipts_po"),
+        CheckConstraint("status IN ('OPEN', 'FINISHED', 'APPROVED')", name="ck_receipts_status"),
+        CheckConstraint("status = 'OPEN' OR (finished_at IS NOT NULL AND finished_by IS NOT NULL)",
+                        name="ck_receipts_finished"),
+        CheckConstraint("status <> 'APPROVED' OR (approved_at IS NOT NULL AND approved_by IS NOT NULL)",
+                        name="ck_receipts_approved"),
+        CheckConstraint("NOT accepted_differences OR coalesce(btrim(approval_note), '') <> ''",
+                        name="ck_receipts_differences_note"),
+        *[Index(f"ix_receipts_{c}", c) for c in ("created_by", "finished_by", "approved_by", "status", "po_number")],
+    )
+
+
+class ReceiptFile(Base):
+    """Packing list or BOL of a receipt, kept as an attachment (never deleted)."""
+    __tablename__ = "receipt_files"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    receipt_id = Column(BigInteger, ForeignKey("receipts.id", ondelete="RESTRICT"), nullable=False)
+    kind = Column(String(20), nullable=False)               # PACKING_LIST | BOL
+    filename = Column(String(255), nullable=False)
+    content_type = Column(String(120), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    data = Column(LargeBinary, nullable=False)
+    uploaded_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    uploaded_by = _user_fk(nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('PACKING_LIST', 'BOL')", name="ck_receipt_files_kind"),
+        CheckConstraint("size_bytes = octet_length(data) AND size_bytes > 0", name="ck_receipt_files_size"),
+        Index("ix_receipt_files_receipt_id", "receipt_id"),
+        Index("ix_receipt_files_uploaded_by", "uploaded_by"),
+    )
+
+
+class ReceiptExpectedLine(Base):
+    """What a packing list says: style / color / size / qty (per file; the latest packing list counts)."""
+    __tablename__ = "receipt_expected_lines"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    receipt_id = Column(BigInteger, ForeignKey("receipts.id", ondelete="RESTRICT"), nullable=False)
+    file_id = Column(BigInteger, ForeignKey("receipt_files.id", ondelete="RESTRICT"), nullable=False)
+    style = Column(String(100), nullable=False)
+    color = Column(String(100), nullable=False)
+    size = Column(String(50), nullable=False)
+    qty = Column(Integer, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("file_id", "style", "color", "size", name="uq_receipt_expected_lines_item"),
+        CheckConstraint("qty > 0", name="ck_receipt_expected_lines_qty"),
+        *_upper_text_checks("receipt_expected_lines", ("style", "color", "size")),
+        Index("ix_receipt_expected_lines_receipt_id", "receipt_id"),
+    )
+
+
+class ReceiptBox(Base):
+    """One received box, identified by its LPN forever (UNIQUE lpn_id)."""
+    __tablename__ = "receipt_boxes"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    receipt_id = Column(BigInteger, ForeignKey("receipts.id", ondelete="RESTRICT"), nullable=False)
+    lpn_id = Column(BigInteger, ForeignKey("lpns.id", ondelete="RESTRICT"), nullable=False)
+    entry_method = Column(String(10), nullable=False)       # PHOTO | MANUAL
+    photo = Column(LargeBinary, nullable=True)
+    photo_content_type = Column(String(120), nullable=True)
+    vision_result = Column(Text, nullable=True)             # what the photo reader returned (style/color/size/qty only)
+    confirmed_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    confirmed_by = _user_fk(nullable=False)
+    putaway_location_id = Column(BigInteger, ForeignKey("locations.id", ondelete="RESTRICT"), nullable=True)
+    putaway_at = Column(DateTime(timezone=True), nullable=True)
+    putaway_by = _user_fk()
+
+    __table_args__ = (
+        UniqueConstraint("lpn_id", name="uq_receipt_boxes_lpn"),
+        CheckConstraint("entry_method IN ('PHOTO', 'MANUAL')", name="ck_receipt_boxes_method"),
+        CheckConstraint("entry_method <> 'PHOTO' OR photo IS NOT NULL", name="ck_receipt_boxes_photo"),
+        CheckConstraint("(putaway_location_id IS NULL) = (putaway_at IS NULL) AND (putaway_at IS NULL) = (putaway_by IS NULL)",
+                        name="ck_receipt_boxes_putaway"),
+        *[Index(f"ix_receipt_boxes_{c}", c) for c in ("receipt_id", "confirmed_by", "putaway_location_id", "putaway_by")],
+    )
+
+
+class ReceiptBoxLine(Base):
+    """One style / color / size / qty row of a box (a box can hold several sizes)."""
+    __tablename__ = "receipt_box_lines"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    box_id = Column(BigInteger, ForeignKey("receipt_boxes.id", ondelete="RESTRICT"), nullable=False)
+    line_no = Column(Integer, nullable=False)
+    style = Column(String(100), nullable=False)
+    color = Column(String(100), nullable=False)
+    size = Column(String(50), nullable=False)
+    qty = Column(Integer, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("box_id", "line_no", name="uq_receipt_box_lines_line"),
+        CheckConstraint("qty > 0", name="ck_receipt_box_lines_qty"),
+        *_upper_text_checks("receipt_box_lines", ("style", "color", "size")),
+        Index("ix_receipt_box_lines_box_id", "box_id"),
     )
 
 

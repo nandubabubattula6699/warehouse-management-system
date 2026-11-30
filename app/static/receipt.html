@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Alexander Warehouse OS - Receipt</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=36.0">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=36.0">
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <header class="bg-slate-900 border-b border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h1 id="title" class="text-lg font-black tracking-wider uppercase text-white">Receipt</h1>
+      <div id="subtitle" class="text-xs text-slate-400"></div>
+    </div>
+    <div class="flex gap-2 text-xs">
+      <a href="/receiving" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl font-semibold">All receipts</a>
+      <a href="/" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl font-semibold">Dashboard</a>
+    </div>
+  </header>
+
+  <main class="max-w-3xl mx-auto px-4 py-5 space-y-5">
+    <!-- 3. Box scan (OPEN only) -->
+    <section id="scanSection" class="bg-slate-900 border border-amber-500/40 rounded-2xl p-5 space-y-4" hidden>
+      <h2 class="text-sm font-bold uppercase text-amber-300">Scan a box</h2>
+      <div id="scanStep" class="space-y-3">
+        <input id="lpnInput" type="text" inputmode="text" placeholder="Scan the box label (LPN) or type it"
+               class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-4 text-xl font-mono uppercase" autofocus>
+        <label class="flex items-center justify-center gap-2 w-full bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-xl px-4 py-4 text-base font-bold cursor-pointer">
+          📷 Scan QR with the camera
+          <input id="lpnCamera" type="file" accept="image/*" capture="environment" class="hidden">
+        </label>
+      </div>
+      <div id="methodStep" class="space-y-3" hidden>
+        <div class="text-center"><span class="text-xs text-slate-400">Box</span> <span id="currentLpn" class="text-2xl font-black font-mono text-white"></span></div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label class="flex items-center justify-center gap-2 bg-sky-600 hover:bg-sky-500 rounded-2xl px-4 py-8 text-xl font-black cursor-pointer text-center">
+            📸 Upload image
+            <input id="boxPhoto" type="file" accept="image/*" capture="environment" class="hidden">
+          </label>
+          <button id="manualBtn" type="button" class="bg-slate-700 hover:bg-slate-600 rounded-2xl px-4 py-8 text-xl font-black">⌨️ Enter manually</button>
+        </div>
+        <button id="cancelBoxBtn" type="button" class="w-full text-xs text-slate-400 underline">Cancel this box</button>
+      </div>
+      <div id="linesStep" class="space-y-3" hidden>
+        <div class="flex items-center justify-between">
+          <div><span class="text-xs text-slate-400">Box</span> <span id="linesLpn" class="text-xl font-black font-mono text-white"></span></div>
+          <span id="photoNote" class="text-xs text-slate-400"></span>
+        </div>
+        <img id="photoPreview" class="max-h-48 rounded-xl border border-slate-700" alt="" hidden>
+        <div id="lineRows" class="space-y-2"></div>
+        <button id="addLineBtn" type="button" class="w-full bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-xl px-4 py-3 font-bold">+ Add a row (another size)</button>
+        <div class="grid grid-cols-2 gap-3">
+          <button id="cancelLinesBtn" type="button" class="bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-xl px-4 py-4 font-bold">Cancel</button>
+          <button id="confirmBoxBtn" type="button" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl px-4 py-4 text-lg font-black">Confirm box</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Boxes -->
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+      <h2 class="text-sm font-bold uppercase text-slate-300">Boxes <span id="boxTotals" class="text-slate-400 normal-case font-normal"></span></h2>
+      <div id="boxes" class="space-y-2"></div>
+    </section>
+
+    <!-- 4/5. Compare, finish, report, approve -->
+    <section id="compareSection" class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+      <h2 class="text-sm font-bold uppercase text-slate-300">Packing list vs received</h2>
+      <div id="compare" class="overflow-x-auto"></div>
+      <div class="flex flex-wrap gap-2">
+        <button id="finishBtn" type="button" class="bg-sky-600 hover:bg-sky-500 text-white font-black px-4 py-3 rounded-xl text-sm" hidden>Finish receiving</button>
+        <a id="reportLink" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-4 py-3 rounded-xl text-sm font-semibold" hidden>Download Excel report</a>
+      </div>
+      <div id="approveBox" class="space-y-2 border-t border-slate-800 pt-3" hidden>
+        <div id="approveDiffNote" class="text-xs text-amber-300"></div>
+        <textarea id="approveNote" rows="2" placeholder="Note (required when there are differences)" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm"></textarea>
+        <button id="approveBtn" type="button" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-4 py-3 rounded-xl text-sm">Approve: add stock to R-RECV</button>
+      </div>
+    </section>
+
+    <!-- 2. Files -->
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+      <h2 class="text-sm font-bold uppercase text-slate-300">Packing list & BOL</h2>
+      <div id="uploads" class="flex flex-wrap gap-2 text-sm" hidden>
+        <label class="bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-xl px-4 py-3 font-semibold cursor-pointer">
+          Upload packing list (CSV / XLSX)
+          <input id="plFile" type="file" accept=".csv,.xlsx,.txt" class="hidden">
+        </label>
+        <label class="bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-xl px-4 py-3 font-semibold cursor-pointer">
+          Upload BOL
+          <input id="bolFile" type="file" class="hidden">
+        </label>
+      </div>
+      <div id="files" class="text-xs space-y-1"></div>
+      <div id="expected" class="overflow-x-auto"></div>
+    </section>
+
+    <div id="toast" class="fixed bottom-4 right-4 max-w-md px-4 py-3 rounded-xl text-sm font-semibold shadow-xl" hidden></div>
+  </main>
+
+  <script src="/static/receiving_common.js?v=36.0"></script>
+  <script src="/static/receipt.js?v=36.0"></script>
+</body>
+</html>

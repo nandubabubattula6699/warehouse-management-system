@@ -3,7 +3,9 @@ Part 2 receiving: LPN labels, receipts, box scan, finish, approval, put-away. Al
 Pages: /lpn (labels), /receiving (receipts), /receiving/<id> (one receipt), /putaway.
 """
 import os
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import func
@@ -11,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_optional_user, require_supervisor, require_user
 from app.database import get_db
-from app.models import Lpn, LpnLabelBatch, WarehouseUser
+from app.models import Lpn, LpnLabelBatch, Receipt, ReceiptFile, WarehouseUser
 
 router = APIRouter()
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
@@ -89,3 +91,112 @@ def lpn_status(code: str, db: Session = Depends(get_db), user: WarehouseUser = D
     lpn = get_usable_lpn(db, code)
     return {"code": lpn.code, "status": lpn.status, "usable": True}
 
+
+
+# ----------------------------------------------------------------------------- 2. Receipts
+class ReceiptCreatePayload(BaseModel):
+    po_number: str
+
+
+class ReceiptFilePayload(BaseModel):
+    kind: str                 # PACKING_LIST | BOL
+    filename: str
+    data_base64: str          # data URL or plain base64
+    content_type: Optional[str] = None
+
+
+def _decode_b64(value: str) -> bytes:
+    import base64
+    try:
+        return base64.b64decode((value or "").split(",")[-1], validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="The file could not be read (bad upload). Nothing was saved.")
+
+
+def _user_names(db: Session) -> dict:
+    return dict(db.query(WarehouseUser.id, WarehouseUser.full_name))
+
+
+def receipt_detail(db: Session, receipt: Receipt) -> dict:
+    from app.receipts import box_rows, expected_lines
+    names = _user_names(db)
+    files = (db.query(ReceiptFile.id, ReceiptFile.kind, ReceiptFile.filename, ReceiptFile.size_bytes,
+                      ReceiptFile.uploaded_at, ReceiptFile.uploaded_by)
+             .filter(ReceiptFile.receipt_id == receipt.id).order_by(ReceiptFile.id).all())
+    expected = expected_lines(db, receipt.id)
+    boxes = box_rows(db, receipt.id)
+    return {
+        "id": receipt.id, "po_number": receipt.po_number, "receipt_date": receipt.receipt_date, "status": receipt.status,
+        "created_at": receipt.created_at, "created_by": names.get(receipt.created_by),
+        "finished_at": receipt.finished_at, "finished_by": names.get(receipt.finished_by),
+        "approved_at": receipt.approved_at, "approved_by": names.get(receipt.approved_by),
+        "accepted_differences": receipt.accepted_differences, "approval_note": receipt.approval_note,
+        "files": [{"id": f.id, "kind": f.kind, "filename": f.filename, "size_bytes": f.size_bytes,
+                   "uploaded_at": f.uploaded_at, "uploaded_by": names.get(f.uploaded_by)} for f in files],
+        "expected": [{"style": e.style, "color": e.color, "size": e.size, "qty": e.qty} for e in expected],
+        "expected_pieces": sum(e.qty for e in expected),
+        "boxes": boxes, "box_count": len(boxes), "received_pieces": sum(b["pieces"] for b in boxes),
+    }
+
+
+@router.get("/receiving", include_in_schema=False)
+def receiving_page(request: Request, db: Session = Depends(get_db)):
+    return _page(request, db, "receiving.html")
+
+
+@router.get("/receiving/{receipt_id}", include_in_schema=False)
+def receipt_page(receipt_id: int, request: Request, db: Session = Depends(get_db)):
+    return _page(request, db, "receipt.html")
+
+
+@router.post("/api/receipts")
+def start_receipt(payload: ReceiptCreatePayload, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_user)):
+    """Start a receipt: the PO number; the date is today (database clock)."""
+    from app.receipts import create_receipt
+    receipt = create_receipt(db, payload.po_number, user.id)
+    db.commit()
+    db.refresh(receipt)
+    return receipt_detail(db, receipt)
+
+
+@router.get("/api/receipts")
+def list_receipts(status: Optional[str] = Query(None), db: Session = Depends(get_db),
+                  user: WarehouseUser = Depends(require_user)):
+    from app.models import ReceiptBox
+    q = db.query(Receipt)
+    if status:
+        q = q.filter(Receipt.status == status.strip().upper())
+    boxes = dict(db.query(ReceiptBox.receipt_id, func.count(ReceiptBox.id)).group_by(ReceiptBox.receipt_id))
+    names = _user_names(db)
+    return [{"id": r.id, "po_number": r.po_number, "receipt_date": r.receipt_date, "status": r.status,
+             "created_by": names.get(r.created_by), "boxes": boxes.get(r.id, 0)}
+            for r in q.order_by(Receipt.id.desc()).limit(200)]
+
+
+@router.get("/api/receipts/{receipt_id}")
+def get_receipt_detail(receipt_id: int, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_user)):
+    from app.receipts import get_receipt
+    return receipt_detail(db, get_receipt(db, receipt_id))
+
+
+@router.post("/api/receipts/{receipt_id}/files")
+def upload_receipt_file(receipt_id: int, payload: ReceiptFilePayload, db: Session = Depends(get_db),
+                        user: WarehouseUser = Depends(require_user)):
+    """Packing list (CSV / XLSX, parsed into expected lines; refused if unreadable) or BOL (kept as attachment)."""
+    from app.receipts import add_file, get_receipt
+    receipt = get_receipt(db, receipt_id, for_update=True)
+    result = add_file(db, receipt, (payload.kind or "").strip().upper(), payload.filename, payload.content_type,
+                      _decode_b64(payload.data_base64), user.id)
+    db.commit()
+    return result
+
+
+@router.get("/api/receipts/{receipt_id}/files/{file_id}")
+def download_receipt_file(receipt_id: int, file_id: int, db: Session = Depends(get_db),
+                          user: WarehouseUser = Depends(require_user)):
+    f = db.query(ReceiptFile).filter(ReceiptFile.id == file_id, ReceiptFile.receipt_id == receipt_id).first()
+    if not f:
+        raise HTTPException(status_code=404, detail="File not found.")
+    safe = "".join(ch for ch in f.filename if ch.isalnum() or ch in "._- ")[:120] or "file"
+    return Response(content=f.data, media_type=f.content_type,
+                    headers={"Content-Disposition": f'attachment; filename="{safe}"'})
