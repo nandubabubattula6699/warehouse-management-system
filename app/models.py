@@ -5,7 +5,7 @@ from sqlalchemy.orm import relationship
 from .database import Base
 from .inventory_slots import ACTIVE_SLOT_EXPRESSIONS, ACTIVE_SLOT_INDEX, ACTIVE_SLOT_WHERE
 from .location_codes import ITEM_LOCATION_CHECK, ITEM_LOCATION_CHECK_NAME, LOCATION_CHANGE_ACTIONS_CHECK, LOCATION_CHECKS
-from .lpn import LPN_CODE_CHECK, LPN_STATUS_CHECK, MAX_BATCH
+from .lpn import LPN_CODE_CHECK, LPN_STATUS_CHECK, LPN_VOID_CHECK, MAX_BATCH
 
 
 class Location(Base):
@@ -81,12 +81,16 @@ class Lpn(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     used_at = Column(DateTime(timezone=True), nullable=True)
     used_by = Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=True, index=True)
+    void_reason = Column(Text, nullable=True)
+    voided_at = Column(DateTime(timezone=True), nullable=True)
+    voided_by = Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=True, index=True)
 
     __table_args__ = (
         UniqueConstraint("code", name="uq_lpns_code"),
         UniqueConstraint("number", name="uq_lpns_number"),
         CheckConstraint(LPN_CODE_CHECK, name="ck_lpns_code"),
         CheckConstraint(LPN_STATUS_CHECK, name="ck_lpns_status"),
+        CheckConstraint(LPN_VOID_CHECK, name="ck_lpns_void"),
         Index("ix_lpns_status", "status"),
     )
 
@@ -187,14 +191,19 @@ class ReceiptBox(Base):
     putaway_location_id = Column(BigInteger, ForeignKey("locations.id", ondelete="RESTRICT"), nullable=True)
     putaway_at = Column(DateTime(timezone=True), nullable=True)
     putaway_by = _user_fk()
+    removed_at = Column(DateTime(timezone=True), nullable=True)   # removed while the receipt was OPEN (kept on record)
+    removed_by = _user_fk()
 
     __table_args__ = (
-        UniqueConstraint("lpn_id", name="uq_receipt_boxes_lpn"),
+        Index("uq_receipt_boxes_active_lpn", "lpn_id", unique=True, postgresql_where=text("removed_at IS NULL")),
+        CheckConstraint("(removed_at IS NULL) = (removed_by IS NULL)", name="ck_receipt_boxes_removed"),
+        CheckConstraint("removed_at IS NULL OR putaway_at IS NULL", name="ck_receipt_boxes_removed_not_stored"),
         CheckConstraint("entry_method IN ('PHOTO', 'MANUAL')", name="ck_receipt_boxes_method"),
         CheckConstraint("entry_method <> 'PHOTO' OR photo IS NOT NULL", name="ck_receipt_boxes_photo"),
         CheckConstraint("(putaway_location_id IS NULL) = (putaway_at IS NULL) AND (putaway_at IS NULL) = (putaway_by IS NULL)",
                         name="ck_receipt_boxes_putaway"),
-        *[Index(f"ix_receipt_boxes_{c}", c) for c in ("receipt_id", "confirmed_by", "putaway_location_id", "putaway_by")],
+        *[Index(f"ix_receipt_boxes_{c}", c) for c in ("receipt_id", "confirmed_by", "putaway_location_id", "putaway_by",
+                                                       "removed_by")],
     )
 
 
@@ -209,12 +218,34 @@ class ReceiptBoxLine(Base):
     color = Column(String(100), nullable=False)
     size = Column(String(50), nullable=False)
     qty = Column(Integer, nullable=False)
+    replaced_at = Column(DateTime(timezone=True), nullable=True)  # set when an edit replaced this row (kept on record)
 
     __table_args__ = (
         UniqueConstraint("box_id", "line_no", name="uq_receipt_box_lines_line"),
         CheckConstraint("qty > 0", name="ck_receipt_box_lines_qty"),
         *_upper_text_checks("receipt_box_lines", ("style", "color", "size")),
         Index("ix_receipt_box_lines_box_id", "box_id"),
+    )
+
+
+class ReceiptBoxChange(Base):
+    """Append-only (DB trigger): every box edit / removal while the receipt was OPEN, with the rows before and after."""
+    __tablename__ = "receipt_box_changes"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    box_id = Column(BigInteger, ForeignKey("receipt_boxes.id", ondelete="RESTRICT"), nullable=False)
+    action = Column(String(10), nullable=False)             # EDIT | REMOVE
+    lines_before = Column(Text, nullable=False)             # JSON
+    lines_after = Column(Text, nullable=True)               # JSON (EDIT only)
+    reason = Column(Text, nullable=True)
+    changed_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    changed_by = _user_fk(nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("action IN ('EDIT', 'REMOVE')", name="ck_receipt_box_changes_action"),
+        CheckConstraint("(action = 'EDIT') = (lines_after IS NOT NULL)", name="ck_receipt_box_changes_after"),
+        Index("ix_receipt_box_changes_box_id", "box_id"),
+        Index("ix_receipt_box_changes_changed_by", "changed_by"),
     )
 
 

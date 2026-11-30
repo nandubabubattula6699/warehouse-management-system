@@ -167,6 +167,18 @@ document.getElementById("confirmBoxBtn").addEventListener("click", async () => {
     style: r.querySelector(".line-style").value, color: r.querySelector(".line-color").value,
     size: r.querySelector(".line-size").value, qty: r.querySelector(".line-qty").value,
   }));
+  if (box.editId) {
+    const r = await fetch(`/api/receipts/${RECEIPT_ID}/boxes/${box.editId}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lines }) });
+    let d = {};
+    try { d = await r.json(); } catch (e) { /* non-JSON */ }
+    if (!r.ok) { showToast(d.detail || "Box not changed", "error"); return; }
+    showToast(`${box.lpn} changed: ${d.lines.length} row(s), ${d.pieces} pcs`, "success");
+    box = null;
+    showStep("scanStep");
+    load();
+    return;
+  }
   const body = { lpn: box.lpn, method: box.method, lines, image_data: box.image_data, vision_result: box.vision_result };
   const { res, data } = await postJson(`/api/receipts/${RECEIPT_ID}/boxes`, body);
   if (!res.ok) { showToast(data.detail || "Box not saved", "error"); return; }
@@ -254,12 +266,35 @@ function renderBoxes() {
       (b.putaway_location ? ` · put away at ${b.putaway_location}` : "")));
     card.appendChild(top);
     b.lines.forEach(l => card.appendChild(el("div", "text-xs text-slate-300", `${l.style} · ${l.color} · ${l.size} · ${l.qty}`)));
+    const actions = el("div", "flex flex-wrap gap-3 pt-1");
     if (b.has_photo) {
       const a = el("a", "text-xs underline text-sky-300", "Photo");
       a.href = `/api/receipts/${RECEIPT_ID}/boxes/${b.id}/photo`;
       a.target = "_blank";
-      card.appendChild(a);
+      actions.appendChild(a);
     }
+    if (receipt.status === "OPEN") {
+      const ed = el("button", "text-xs underline text-amber-300", "Edit rows");
+      ed.type = "button";
+      ed.addEventListener("click", () => {
+        box = { lpn: b.lpn, method: b.entry_method, image_data: null, vision_result: null, editId: b.id };
+        openLines(b.lines, "Editing a confirmed box: the old rows stay on record.");
+        document.getElementById("scanSection").scrollIntoView({ behavior: "smooth" });
+      });
+      actions.appendChild(ed);
+      const rm = el("button", "text-xs underline text-red-300", "Remove box");
+      rm.type = "button";
+      rm.addEventListener("click", async () => {
+        const reason = prompt(`Remove box ${b.lpn} from this receipt?\n\nIt stays on record as removed and the label ${b.lpn} can be used again.\nReason (optional):`, "");
+        if (reason === null) return;
+        const { res, data } = await postJson(`/api/receipts/${RECEIPT_ID}/boxes/${b.id}/remove`, { reason });
+        if (!res.ok) { showToast(data.detail || "Not removed", "error"); return; }
+        showToast(`${data.lpn} removed; the label can be used again`, "success");
+        load();
+      });
+      actions.appendChild(rm);
+    }
+    if (actions.childNodes.length) card.appendChild(actions);
     holder.appendChild(card);
   });
 }

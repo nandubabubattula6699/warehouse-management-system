@@ -77,12 +77,13 @@ from app.database import SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import WarehouseUser  # noqa: E402
 
-TABLES = ["stock_movements", "location_changes", "receipt_box_lines", "receipt_boxes", "receipt_expected_lines",
+TABLES = ["stock_movements", "location_changes", "receipt_box_changes", "receipt_box_lines", "receipt_boxes", "receipt_expected_lines",
           "receipt_files", "receipts", "lpns", "lpn_label_batches", "inventory_items", "locations",
           "inbound_shipment_items", "inbound_shipments", "warehouse_users", "warehouse_locations"]
 # Append-only / never-delete guards, switched off only while the test cleanup truncates (production never does this).
 GUARD_TRIGGERS = [("location_changes", "trg_location_changes_append_only"), ("lpns", "trg_lpns_guard"),
-                  ("lpns", "trg_lpns_no_truncate")]
+                  ("lpns", "trg_lpns_no_truncate"),
+                  ("receipt_box_changes", "trg_receipt_box_changes_append_only")]
 
 PASSWORD = "Correct-Horse-Battery-9"
 

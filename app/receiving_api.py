@@ -84,6 +84,20 @@ def lpn_batch_labels(batch_id: int, db: Session = Depends(get_db), user: Warehou
                     headers={"Content-Disposition": f'inline; filename="lpn_{codes[0]}_{codes[-1]}_{len(codes)}.pdf"'})
 
 
+class LpnVoidPayload(BaseModel):
+    reason: str
+
+
+@router.post("/api/lpn/{code}/void")
+def void_lpn_label(code: str, payload: LpnVoidPayload, db: Session = Depends(get_db),
+                   user: WarehouseUser = Depends(require_supervisor)):
+    """Burn a printed, never-used LPN (reason, who, when stored). Used or void numbers are refused."""
+    from app.lpn import void_lpn
+    lpn = void_lpn(db, code, payload.reason, user.id)
+    db.commit()
+    return {"code": lpn.code, "status": lpn.status, "void_reason": lpn.void_reason}
+
+
 @router.get("/api/lpn/{code}")
 def lpn_status(code: str, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_user)):
     """Can this scanned number go on a box? 400 not an LPN, 404 never issued, 409 already used / void."""
@@ -166,7 +180,8 @@ def list_receipts(status: Optional[str] = Query(None), db: Session = Depends(get
     q = db.query(Receipt)
     if status:
         q = q.filter(Receipt.status == status.strip().upper())
-    boxes = dict(db.query(ReceiptBox.receipt_id, func.count(ReceiptBox.id)).group_by(ReceiptBox.receipt_id))
+    boxes = dict(db.query(ReceiptBox.receipt_id, func.count(ReceiptBox.id)).filter(ReceiptBox.removed_at.is_(None))
+                 .group_by(ReceiptBox.receipt_id))
     names = _user_names(db)
     return [{"id": r.id, "po_number": r.po_number, "receipt_date": r.receipt_date, "status": r.status,
              "created_by": names.get(r.created_by), "boxes": boxes.get(r.id, 0)}
@@ -329,5 +344,36 @@ def do_putaway(payload: PutawayPayload, db: Session = Depends(get_db), user: War
     """Move one box from R-RECV to the scanned storage spot (recorded PUTAWAY_OUT / PUTAWAY_IN). All or nothing."""
     from app.receipts import putaway
     result = putaway(db, payload.lpn, payload.location, user.id, actor_name(user))
+    db.commit()
+    return result
+
+
+# ----------------------------------------------------------------------------- Box edit / remove (OPEN only)
+class BoxEditPayload(BaseModel):
+    lines: List[BoxLinePayload]
+
+
+class BoxRemovePayload(BaseModel):
+    reason: Optional[str] = None
+
+
+@router.put("/api/receipts/{receipt_id}/boxes/{box_id}")
+def edit_receipt_box(receipt_id: int, box_id: int, payload: BoxEditPayload, db: Session = Depends(get_db),
+                     user: WarehouseUser = Depends(require_user)):
+    """Replace a box's rows while the receipt is OPEN (old rows kept, change recorded)."""
+    from app.receipts import edit_box, get_receipt
+    receipt = get_receipt(db, receipt_id, for_update=True)
+    result = edit_box(db, receipt, box_id, [line.model_dump() for line in payload.lines], user.id)
+    db.commit()
+    return result
+
+
+@router.post("/api/receipts/{receipt_id}/boxes/{box_id}/remove")
+def remove_receipt_box(receipt_id: int, box_id: int, payload: BoxRemovePayload, db: Session = Depends(get_db),
+                       user: WarehouseUser = Depends(require_user)):
+    """Remove a box while the receipt is OPEN: kept on record as removed; its LPN goes back to PRINTED."""
+    from app.receipts import get_receipt, remove_box
+    receipt = get_receipt(db, receipt_id, for_update=True)
+    result = remove_box(db, receipt, box_id, user.id, payload.reason)
     db.commit()
     return result

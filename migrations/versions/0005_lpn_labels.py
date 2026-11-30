@@ -1,9 +1,9 @@
 """LPN box labels (Part 2 receiving): `lpn_label_batches` and `lpns`.
 
 The WMS issues the next range of numbers (LPN00000001, ...) and prints them itself (no BarTender). Every number is a
-row in `lpns`, created as PRINTED ("printed, not used"). Receiving marks it USED (one box, forever); VOID burns it.
-A trigger allows only PRINTED -> USED and PRINTED -> VOID, keeps code / number / batch unchanged and refuses deletes, so
-a number can never be reused. Changes no existing data.
+row in `lpns`, created as PRINTED ("printed, not used"). Receiving marks it USED (one box, forever); VOID burns it (reason, who and
+when required). A trigger allows PRINTED -> USED, PRINTED -> VOID, and USED -> PRINTED only after its box was removed
+from an open receipt; VOID is final; code / number / batch never change and nothing is deleted. Changes no existing data.
 
 Revision ID: 0005
 Revises: 0004
@@ -14,7 +14,7 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
-from app.lpn import LPN_CODE_CHECK, LPN_GUARD_FUNCTION, LPN_STATUS_CHECK, MAX_BATCH
+from app.lpn import LPN_CODE_CHECK, LPN_GUARD_FUNCTION, LPN_STATUS_CHECK, LPN_VOID_CHECK, MAX_BATCH
 
 
 revision: str = '0005'
@@ -45,12 +45,17 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column("used_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("used_by", sa.Integer(), sa.ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=True),
+        sa.Column("void_reason", sa.Text(), nullable=True),
+        sa.Column("voided_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("voided_by", sa.Integer(), sa.ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=True),
         sa.UniqueConstraint("code", name="uq_lpns_code"),
         sa.UniqueConstraint("number", name="uq_lpns_number"),
         sa.CheckConstraint(LPN_CODE_CHECK, name="ck_lpns_code"),
         sa.CheckConstraint(LPN_STATUS_CHECK, name="ck_lpns_status"),
+        sa.CheckConstraint(LPN_VOID_CHECK, name="ck_lpns_void"),
     )
     op.create_index("ix_lpns_batch_id", "lpns", ["batch_id"])
+    op.create_index("ix_lpns_voided_by", "lpns", ["voided_by"])
     op.create_index("ix_lpns_used_by", "lpns", ["used_by"])
     op.create_index("ix_lpns_status", "lpns", ["status"])
     op.execute(LPN_GUARD_FUNCTION)

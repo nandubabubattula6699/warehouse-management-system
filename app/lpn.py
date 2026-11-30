@@ -16,6 +16,8 @@ MAX_BATCH = 1000
 LPN_RE = re.compile(r"^LPN[0-9]{8}$")
 LPN_CODE_CHECK = "code ~ '^LPN[0-9]{8}$' AND code = 'LPN' || lpad(number::text, 8, '0')"
 LPN_STATUS_CHECK = "status IN ('PRINTED', 'USED', 'VOID')"
+LPN_VOID_CHECK = ("(status = 'VOID') = (voided_at IS NOT NULL) AND (voided_at IS NULL) = (voided_by IS NULL) "
+                  "AND (voided_at IS NULL) = (coalesce(btrim(void_reason), '') = '')")
 LPN_GUARD_FUNCTION = """
 CREATE FUNCTION lpns_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -24,6 +26,15 @@ BEGIN
   END IF;
   IF NEW.code <> OLD.code OR NEW.number <> OLD.number OR NEW.batch_id <> OLD.batch_id THEN
     RAISE EXCEPTION 'LPN % : code, number and batch never change', OLD.code;
+  END IF;
+  IF OLD.status = 'USED' AND NEW.status = 'PRINTED' THEN
+    -- only when its box was removed from an open receipt (that box stays recorded as removed)
+    IF to_regclass('public.receipt_boxes') IS NULL
+       OR EXISTS (SELECT 1 FROM receipt_boxes WHERE lpn_id = OLD.id AND removed_at IS NULL)
+       OR NOT EXISTS (SELECT 1 FROM receipt_boxes WHERE lpn_id = OLD.id AND removed_at IS NOT NULL) THEN
+      RAISE EXCEPTION 'LPN % can only go back to printed after its box was removed', OLD.code;
+    END IF;
+    RETURN NEW;
   END IF;
   IF OLD.status <> 'PRINTED' THEN
     RAISE EXCEPTION 'LPN % is % and can never change again', OLD.code, OLD.status;
@@ -76,4 +87,18 @@ def get_usable_lpn(db: Session, raw: str, for_update: bool = False):
         raise HTTPException(status_code=404, detail=f"{code} was never issued by the WMS. Use a label from a printed batch.")
     if lpn.status != "PRINTED":
         raise HTTPException(status_code=409, detail=f"{code} is already {lpn.status.lower()} and cannot be used again.")
+    return lpn
+
+
+def void_lpn(db: Session, raw: str, reason: str, user_id: int):
+    """Caller commits. Burn a printed, never-used number (lost / damaged label). Reason, who and when are stored."""
+    reason = (reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Write why the label is voided (e.g. damaged, lost).")
+    lpn = get_usable_lpn(db, raw, for_update=True)   # unknown 404, used / void 409
+    lpn.status = "VOID"
+    lpn.void_reason = reason[:500]
+    lpn.voided_at = func.now()
+    lpn.voided_by = user_id
+    db.flush()
     return lpn

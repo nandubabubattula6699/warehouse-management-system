@@ -191,10 +191,12 @@ def box_rows(db: Session, receipt_id: int) -> list:
     locs = dict(db.query(Location.id, Location.code))
     out = []
     boxes = (db.query(ReceiptBox, Lpn.code).join(Lpn, Lpn.id == ReceiptBox.lpn_id)
-             .filter(ReceiptBox.receipt_id == receipt_id).order_by(ReceiptBox.id).all())
+             .filter(ReceiptBox.receipt_id == receipt_id, ReceiptBox.removed_at.is_(None)).order_by(ReceiptBox.id).all())
     lines = {}
     for line in (db.query(ReceiptBoxLine).join(ReceiptBox, ReceiptBox.id == ReceiptBoxLine.box_id)
-                 .filter(ReceiptBox.receipt_id == receipt_id).order_by(ReceiptBoxLine.box_id, ReceiptBoxLine.line_no)):
+                 .filter(ReceiptBox.receipt_id == receipt_id, ReceiptBox.removed_at.is_(None),
+                         ReceiptBoxLine.replaced_at.is_(None))
+                 .order_by(ReceiptBoxLine.box_id, ReceiptBoxLine.line_no)):
         lines.setdefault(line.box_id, []).append({"style": line.style, "color": line.color, "size": line.size, "qty": line.qty})
     for box, code in boxes:
         rows = lines.get(box.id, [])
@@ -307,7 +309,8 @@ def compare(db: Session, receipt_id: int) -> dict:
         rows.setdefault((e.style, e.color, e.size), [0, 0])[0] += e.qty
     for style, color, size, qty in (db.query(ReceiptBoxLine.style, ReceiptBoxLine.color, ReceiptBoxLine.size, ReceiptBoxLine.qty)
                                     .join(ReceiptBox, ReceiptBox.id == ReceiptBoxLine.box_id)
-                                    .filter(ReceiptBox.receipt_id == receipt_id)):
+                                    .filter(ReceiptBox.receipt_id == receipt_id, ReceiptBox.removed_at.is_(None),
+                                            ReceiptBoxLine.replaced_at.is_(None))):
         rows.setdefault((style, color, size), [0, 0])[1] += qty
     lines = [{"style": s, "color": c, "size": z, "expected": e, "received": r, "difference": r - e}
              for (s, c, z), (e, r) in sorted(rows.items())]
@@ -323,7 +326,7 @@ def finish_receipt(db: Session, receipt, user_id: int):
 
     from app.models import ReceiptBox
     require_open(receipt)
-    if not db.query(ReceiptBox).filter(ReceiptBox.receipt_id == receipt.id).count():
+    if not db.query(ReceiptBox).filter(ReceiptBox.receipt_id == receipt.id, ReceiptBox.removed_at.is_(None)).count():
         raise HTTPException(status_code=400, detail="No boxes scanned yet: nothing to finish.")
     receipt.status = "FINISHED"
     receipt.finished_at = sa_func.now()
@@ -455,7 +458,9 @@ def approve_receipt(db: Session, receipt, user_id: int, actor: str, accept_diffe
     if not recv:
         raise HTTPException(status_code=409, detail="Location R-RECV is not an active location. Nothing was changed.")
     lines = (db.query(ReceiptBoxLine, Lpn.code).join(ReceiptBox, ReceiptBox.id == ReceiptBoxLine.box_id)
-             .join(Lpn, Lpn.id == ReceiptBox.lpn_id).filter(ReceiptBox.receipt_id == receipt.id)
+             .join(Lpn, Lpn.id == ReceiptBox.lpn_id)
+             .filter(ReceiptBox.receipt_id == receipt.id, ReceiptBox.removed_at.is_(None),
+                     ReceiptBoxLine.replaced_at.is_(None))
              .order_by(ReceiptBox.id, ReceiptBoxLine.line_no).all())
     pieces = 0
     for line, lpn_code in lines:
@@ -493,11 +498,12 @@ def putaway_box(db: Session, lpn_id: int) -> dict:
     """What scanning this LPN means for put-away (read only): its receipt, rows and whether it can move."""
     from app.models import Location, Lpn, ReceiptBox, ReceiptBoxLine
     lpn = db.get(Lpn, lpn_id)
-    box = db.query(ReceiptBox).filter(ReceiptBox.lpn_id == lpn_id).first()
+    box = db.query(ReceiptBox).filter(ReceiptBox.lpn_id == lpn_id, ReceiptBox.removed_at.is_(None)).first()
     if not box:
         raise HTTPException(status_code=409, detail=f"{lpn.code} has not been received on any receipt.")
     receipt = get_receipt(db, box.receipt_id)
-    lines = (db.query(ReceiptBoxLine).filter(ReceiptBoxLine.box_id == box.id).order_by(ReceiptBoxLine.line_no).all())
+    lines = (db.query(ReceiptBoxLine).filter(ReceiptBoxLine.box_id == box.id, ReceiptBoxLine.replaced_at.is_(None))
+             .order_by(ReceiptBoxLine.line_no).all())
     done = db.get(Location, box.putaway_location_id).code if box.putaway_location_id else None
     return {"lpn": lpn.code, "box_id": box.id, "receipt_id": receipt.id, "po_number": receipt.po_number,
             "receipt_status": receipt.status, "putaway_location": done,
@@ -562,3 +568,69 @@ def putaway(db: Session, lpn_raw: str, location_raw: str, user_id: int, actor: s
     box.putaway_by = user_id
     db.flush()
     return {"lpn": lpn.code, "location": code, "lines": info["lines"], "pieces": info["pieces"]}
+
+
+# ----------------------------------------------------------------------------- Box edit / remove (receipt OPEN only)
+def _active_box(db: Session, receipt, box_id: int):
+    from app.models import ReceiptBox
+    require_open(receipt)
+    box = (db.query(ReceiptBox).filter(ReceiptBox.id == box_id, ReceiptBox.receipt_id == receipt.id)
+           .with_for_update().first())
+    if not box:
+        raise HTTPException(status_code=404, detail="Box not found on this receipt.")
+    if box.removed_at is not None:
+        raise HTTPException(status_code=409, detail="This box was already removed.")
+    return box
+
+
+def _current_lines(db: Session, box_id: int):
+    from app.models import ReceiptBoxLine
+    return (db.query(ReceiptBoxLine).filter(ReceiptBoxLine.box_id == box_id, ReceiptBoxLine.replaced_at.is_(None))
+            .order_by(ReceiptBoxLine.line_no).all())
+
+
+def _rows_json(lines) -> str:
+    import json
+    return json.dumps([{"style": x.style, "color": x.color, "size": x.size, "qty": x.qty} for x in lines])
+
+
+def edit_box(db: Session, receipt, box_id: int, lines, user_id: int) -> dict:
+    """Caller commits. Replace a box's rows while the receipt is OPEN. The old rows stay (replaced_at set); the change
+    is recorded in receipt_box_changes with the rows before and after."""
+    import json
+
+    from sqlalchemy import func as sa_func
+
+    from app.models import ReceiptBoxChange, ReceiptBoxLine
+    box = _active_box(db, receipt, box_id)
+    rows = clean_box_lines(lines)
+    old = _current_lines(db, box.id)
+    next_no = (db.query(sa_func.max(ReceiptBoxLine.line_no)).filter(ReceiptBoxLine.box_id == box.id).scalar() or 0) + 1
+    for x in old:
+        x.replaced_at = sa_func.now()
+    db.add_all([ReceiptBoxLine(box_id=box.id, line_no=next_no + i, **r) for i, r in enumerate(rows)])
+    db.add(ReceiptBoxChange(box_id=box.id, action="EDIT", lines_before=_rows_json(old), lines_after=json.dumps(rows),
+                            changed_by=user_id))
+    db.flush()
+    return {"box_id": box.id, "lines": rows, "pieces": sum(r["qty"] for r in rows)}
+
+
+def remove_box(db: Session, receipt, box_id: int, user_id: int, reason: str = None) -> dict:
+    """Caller commits. Remove a box while the receipt is OPEN: the box and its rows stay on record (removed_at / by),
+    the removal is recorded in receipt_box_changes, and its LPN goes back to PRINTED so the label can be used again."""
+    from sqlalchemy import func as sa_func
+
+    from app.models import Lpn, ReceiptBoxChange
+    box = _active_box(db, receipt, box_id)
+    old = _current_lines(db, box.id)
+    box.removed_at = sa_func.now()
+    box.removed_by = user_id
+    db.add(ReceiptBoxChange(box_id=box.id, action="REMOVE", lines_before=_rows_json(old),
+                            reason=(reason or "").strip() or None, changed_by=user_id))
+    db.flush()  # the DB guard only lets the LPN go back to PRINTED once no active box holds it
+    lpn = db.query(Lpn).filter(Lpn.id == box.lpn_id).with_for_update().one()
+    lpn.status = "PRINTED"
+    lpn.used_at = None
+    lpn.used_by = None
+    db.flush()
+    return {"box_id": box.id, "lpn": lpn.code, "lpn_status": "PRINTED"}

@@ -21,6 +21,12 @@ Part 2 only; Allbirds is never touched. Stock changes only through recorded move
   (`PUTAWAY_OUT` / `PUTAWAY_IN`, linked to the location, D3 enforcement respected). Refused if not approved, already put
   away, not a storage spot, or R-RECV holds less than the box.
 - Main page: Receiving, Put-away and LPN Labels buttons.
+- **Box edit / remove (receipt OPEN only):** edit replaces a box's rows (old rows kept, marked replaced); remove keeps
+  the box on record (removed_at / removed_by) and puts its LPN back to PRINTED so the label can be used again. Every
+  edit / removal is in the append-only `receipt_box_changes` (who, when, rows before / after, optional reason). After
+  Finish: no edits. The DB guard lets a USED LPN go back to PRINTED only after its box was removed.
+- **Void an LPN** (`/lpn`, admin / manager): only a printed, never-used number, with a required reason; reason, who and
+  when stored on the LPN (DB check). VOID is final.
 
 ## Part 2 locations, step B (branch `feature/part2-locations`, not deployed)
 
