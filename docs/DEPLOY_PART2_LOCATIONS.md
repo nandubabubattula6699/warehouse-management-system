@@ -1,6 +1,6 @@
 # Deploying Part 2 locations (migration 0004, steps C, D0–D3, E)
 
-**Status: not deployed.** Branch `feature/part2-locations`. Staging first, then production. Every production step needs
+**Status: DEPLOYED to production** (PR #3, `3ab3c0b`; 1,377 spots, D0 240 rows, link run `ce5a8045269c` 1,635 rows / 54,858 pcs, enforcement on; reported 2026-11-30). Staging first, then production, for any later change. Every production step needs
 the owner's explicit OK. Allbirds (Part 1, Lines) is not changed by any step: the database refuses a location link on
 an Allbirds row.
 

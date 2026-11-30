@@ -1,6 +1,6 @@
-# Handoff: WMS restructure (state on 2026-11-26)
+# Handoff: WMS restructure (state on 2026-11-30)
 
-**Phases 1a (2026-11-21), 1b-a and 1b-b (both 2026-11-26) are deployed to production** (`main` = `330eb06`, PRs #1 and #2). Production is at migration **0003** (head). **Production data:** on 2026-11-24 all Part 2 stock was replaced through the /manage uploads (decision 7): 54,878 pcs. Phase 1b is complete. Next: the open decisions in section 2 (VD/VO/ED relocation, receiving, Phase 3).
+**Deployed to production:** 1a (2026-11-21), 1b-a and 1b-b (2026-11-26), **Part 2 locations** (PR #3, `main` = `3ab3c0b`, reported 2026-11-30). Production is at migration **0004** (head). Part 2 has **1,377 locations**, all active Part 2 stock is linked to them (1,635 rows / **54,858 pcs**), and `PART2_LOCATIONS_ENFORCED=1` refuses Part 2 writes to spots that are not active locations. Allbirds: 8,609 rows / 209,191 pcs, unchanged. **Next steps: section 4.**
 
 ## 1. Phase status
 
@@ -10,7 +10,32 @@
 | 1a: emergency fixes (auth on every route, secrets, CORS, XSS, data safety) | `phase-1a-emergency-fixes` | yes | yes, automated tests + browser checks, then a Railway staging environment | yes | **DEPLOYED 2026-11-21** (`a8b3af8`) |
 | 1b-a: Alembic (0001, 0001a, 0002), protected history, deactivate, never hard-delete, ruff, CI | `phase-1b-a` (merged into `main` via PR #1) | yes | yes: 63 main-app + 9 picking-service tests, ruff clean; full staging rehearsal incl. undo | yes | **DEPLOYED 2026-11-26** (`main` = `d9f1811`) |
 | 1b-b: migration 0003 (one active Part 2 row per slot) | `phase-1b-b` (from `main` `d9f1811` + 0003) | yes | yes: 69 main-app (0 skipped) + 9 picking-service tests, ruff clean | yes | **DEPLOYED 2026-11-26** (`main` = `330eb06`, PR #2) |
+| Part 2 locations: migration 0004, row-size import, Zebra labels + `/loc` lookup, D0 cleanup, D2 links, D3 enforcement, unlink | `feature/part2-locations` (merged via PR #3) | yes | yes: 162 main-app + 9 picking-service tests, ruff clean; staging run | yes | **DEPLOYED** (`main` = `3ab3c0b`, reported 2026-11-30) |
 | (old) 1b in one step | `phase-1b-foundation` | superseded by 1b-a + 1b-b | | yes | do not deploy |
+
+**Part 2 locations deploy (PR #3, merge commit `3ab3c0b`; reported 2026-11-30).** Details: `docs/DEPLOY_PART2_LOCATIONS.md`.
+- **Locations:** the owner's final row-size workbook `C:\WMS-backups\part2_row_sizes_2026-11-26.xlsx` (every line OK; file
+  fingerprint `04a495dd8475`) was imported on `/locations`: **1,377 spots** (1,348 shelf, 12 ground front, 12 ground back,
+  2 wall back `W-SB-L1` / `W-SB-L2`, no wall front, `R-RECV` / `R-STAGE` / `R-DAMAGE`). Each one is recorded in the
+  append-only `location_changes` table.
+  - Rows 1-3, 10 and 15: ground only (front 2 / back 2 levels). Rows 4-9 and 12: 34 sections x 4 levels (Row 12 is the
+    owner's decision: no ground). Row 11: 17 x 4. Row 13: 33 x 4. Row 14: 22 x 4 plus ground 2 / 2. Row 16: 27 x 4.
+- **D0:** **240** active Part 2 rows at qty 0 at spots that no longer exist were deactivated (one recorded `DEACTIVATE`
+  movement each). The remaining **86** empty rows sit at spots that still exist (e.g. the "to be counted" entries) and stay
+  active (326 - 240, derived from the counts).
+- **VDSB-2015 DENIM OS, R15-S2-L1, 20 pcs:** it left the warehouse on 2026-11-25 but was **still active in production** (the
+  2026-11-27 Adj had not been saved). The owner set it to 0 with Adj and deactivated it before the link run. That is why
+  Part 2 is **54,858 pcs** (54,878 - 20).
+- **D2:** link run **`ce5a8045269c`** linked **1,635 rows / 54,858 pcs** (recorded 0-pc `LOCATION_LINK` movements; the run id
+  is in each reason, so `/locations` step 6 can undo the whole run).
+- **D3:** `PART2_LOCATIONS_ENFORCED=1` on **production**. Every Part 2 create / edit / sheet IN-SET / receiving / inbound
+  approval / reactivate to a spot that is not an active location gets a 409 naming the spot; nothing is saved.
+- **Labels:** 4x6 portrait by default (code on top, description, large QR = link `/loc/<code>`, Code 128 of the code only).
+  Production QR links use `https://alexander-warehouse.up.railway.app` (the default). `/loc` accepts the QR link, the
+  barcode or a typed code.
+- **Staging:** `LOCATION_LABEL_BASE_URL` set to the staging address. Staging ran the branch with its older (2026-11-21)
+  data after its 5 duplicate groups were merged in the app (Part 2 kept 42,823 pcs). As last reported, staging runs
+  `feature/part2-locations`.
 
 **1b-b deploy (2026-11-26):**
 - **Before:** audit export `C:\WMS-backups\export_before_1b-b_2026-11-26.csv.csv` (the browser added a second `.csv`): Allbirds 8,609 rows / 209,191 pcs; Part 2 1,881 rows / 54,878 pcs; 4 Part 2 duplicate groups (9 rows), every extra row at qty 0.
@@ -41,6 +66,7 @@
 - **1a:** done (merged into `main` by fast-forward).
 - **1b-a:** done (PR #1, merged 2026-11-26).
 - **1b-b:** done (PR #2, merged 2026-11-26).
+- **Part 2 locations:** done (PR #3, `3ab3c0b`).
 
 **Local dev database (old PC only):**
 - `warehouse_dev` is at migration **0002** (before 0001a was added).
@@ -57,7 +83,8 @@
    - 0003 already covers it: the index filters on `warehouse_part = 'PART_2'`, and `app/location_engine.py` assigns ED HARDY to Part 2. No code change needed.
    - 94 Ed Hardy rows are in Part 2. Of the Part 2 duplicates (11 rows in 5 groups), two groups are Ed Hardy (EHBG-002, EHSPE-001); they are fixed together with the VD/VO ones.
    - **Do NOT rename the stored value `PART_2_VD_VALENTINO`.** It is saved on user records (`assigned_zone`), so renaming it needs a data migration. Later we may change only the display text.
-2. **VD/VO/ED relocation step (not built yet; go-ahead given 2026-11-21: build it AFTER 1a + 1b are deployed).**
+2. **VD/VO/ED relocation step: locations DONE (PR #3).** The fresh count was the 2026-11-24 replacement (decision 7); the
+   locations, labels and links are live. The original notes below are kept for the history of the decisions.
    - **Planned:** VD, VO & ED get new locations and a fresh initial count. Their old rows are replaced, not merged.
    - **Part 2 location names (decided 2026-11-21; replaces the old "level = number" rule). Every location always has a level:**
      - shelf `R<row>-S<section>-L<level>` (e.g. `R3-S5-L2`);
@@ -107,7 +134,13 @@
      duplicate list differs: check it there too before the 1b-b staging deploy.
    - **Done 2026-11-26:** the 5 extra rows were deactivated in production and 0003 is applied. The rule is now enforced by the
      database: a second active row for the same Part 2 slot is refused with a 409.
-4. **Receiving-check plan: ON HOLD.** Decided 2026-11-21: build it inside the WMS (as `modules/inbound`), not separately. Still on hold.
+4. **Receiving: NEXT PROJECT.** Decided 2026-11-21: build it inside the WMS (as `modules/inbound`), not separately.
+   - **Decided 2026-11-27:**
+     - **LPN box labels are printed by the WMS itself (no BarTender).** The WMS issues the next number range and records
+       the numbers as "printed, not used". 4x6, same layout as the location labels; Code 128 and QR hold the LPN number
+       only (no link). A number is linked to one box forever; unknown or already-used numbers are refused.
+       `docs/PHASE3_DATA_MODEL.md` §3.5 on `phase-3-data-model` still says BarTender (`bartender_file_id`): correct it there.
+     - **Receiving device:** iPad + Bluetooth 2D scanner (start: iPad camera + QR). Photos only for exceptions.
    - The revised plan was: same Postgres in its own schema `receiving_check`, WMS logins and roles read-only, Postgres 18 everywhere.
    - Still open within that plan:
      - the login model (shared accounts with its own session, vs. the same session);
@@ -117,7 +150,8 @@
 5. **Possible stray v2 tables in production: RESOLVED 2026-11-26.** The schema dumps of staging and production have none of
    `brands`, `products`, `skus`, `sku_barcodes`, `zones`, `bins`, `lpns`, `inventory_balances`, `inventory_txns`.
    - The draft model is saved on branch `draft/wms-models-v2` (NOT for merge; input for Phase 3 design).
-6. **Part 2 layout and re-sectioned rows (owner's floor walk, 2026-11-23).**
+6. **Part 2 layout and re-sectioned rows (owner's floor walk, 2026-11-23).** Superseded by the confirmed row-size
+   workbook (Part 2 locations deploy, section 1); kept for history.
    - **Physical layout, left to right:** Row 16 (single), 15/14, 13/12, 11/10, 9/8, 7/6, 5/4, 3/2 (double, back-to-back), Row 1 (single).
      - Wall along the back of all rows. Staging area in front of all rows.
      - **Part 2 = Rows 1-16** (not 1-14). The app's location map still says Rows 1-14.
@@ -221,7 +255,9 @@
          VOSB-037DPK, VOSB-037LAV, VOSB-055, VOSB-064, VOSB-079, VOSB-080.
      - **Size runs now use one format, `XS/S/M/L/XL`.** About 15 old rows stored them with commas (`XS,S,M,L,XL`); those old rows are at 0.
      - **Box counts are not stored** (BOX # left empty on purpose: see the traps below). They are in `part2_v2_REPORT.txt`.
-     - **1b / 0003:** 4 duplicate groups are still active (checked on `export_after_part2_v2.csv`). See decision 3, "Update 2026-11-24".
+     - **1b / 0003:** 4 duplicate groups are still active (checked on `export_after_part2_v2.csv`). See decision 3, "Update 2026-11-24". Done 2026-11-26.
+     - **VDSB-2015 DENIM OS (R15-S2-L1, 20 pcs)** left the warehouse on 2026-11-25; zeroed with Adj and deactivated in
+       production before the link run (section 1). Part 2 = 54,858 pcs since then.
    - **Upload-page traps (`app/static/manage.js`, `/api/sheet-submit`), all found 2026-11-23/24:**
      - **The CSV upload saves the moment the file is picked.** There is no preview. Set the mode (IN/SET), staff and note first.
      - **QTY is the total when it is > 0.** With QTY 0 or empty, the page computes PCS/BOX x BOX # (or PCS/BOX).
@@ -240,18 +276,35 @@
 - [x] **Change the production DB password** (regenerated, reported 2026-11-21).
 - [x] **1b access windows closed (2026-11-26):** TCP proxy removed and DB password regenerated again on **staging and production**.
 - [x] **Pre-deploy step `alembic upgrade head` set** on the main service in **staging and production** (2026-11-26). Keep it.
-- [ ] **Delete the `receiving-check-dev` service and the staging environment** when they are no longer needed. If staging is kept, bring it to `main` (deactivate its Part 2 duplicates first, or 0003 refuses).
+- [x] **`PART2_LOCATIONS_ENFORCED=1` set on production** (Part 2 locations deploy). Leave `LOCATION_LABEL_BASE_URL` unset
+  on production (default = production address); staging sets it to the staging address.
+- [ ] **Staging back to `main`** (it runs `feature/part2-locations`, which is fully merged). Then delete the branch on GitHub.
+- [ ] **Delete the `receiving-check-dev` service and the staging environment** when they are no longer needed.
 - [ ] **Rotate the production `INTERNAL_API_KEY` and the picking device tokens.** They appeared in screenshots.
 - [ ] **Retire the old `nandu` / `manager` accounts.** Create the new personal admin account first.
 - [ ] **Optional clean-up:** `railway.json` still contains a `startCommand` and `preDeployCommand` that nothing reads. Trim or remove it in a later commit.
 
-## 4. Deploy order (when you decide to deploy, not before)
+## 4. Deploy order and next steps
 
 1. **1a via staging:** done 2026-11-21.
 2. **1b-a via staging:** done 2026-11-26 (production at 0002).
-3. **1b-b (0003):** done 2026-11-26, production only (staging still on 1b-a).
-4. **Next:** nothing is queued. Every future schema change: a new Alembic migration, tested locally, rehearsed on staging,
-   then merged; the Pre-deploy step runs it. Back up production first.
+3. **1b-b (0003):** done 2026-11-26.
+4. **Part 2 locations (0004):** done (PR #3, reported 2026-11-30).
+
+**Next steps, in this order:**
+1. **Staging back to `main`**, then delete the merged branches on GitHub (`feature/part2-locations`; also the merged
+   `phase-1b-a`, `phase-1b-b` and the docs branches once their content is on `main`).
+2. **Add a `/locations` button** to the app navigation (today the admin page is only reachable by typing the address).
+3. **Label fit check on the floor:** print one row at 4x6 on the Zebra at 100 %, check the size on shelf, ground and wall
+   spots, scan with a phone (QR) and a scanner gun (Code 128). `LOCATION_LABEL_SIZE=4x2` is the compact option.
+4. **Print and apply all labels** (`/locations` → Print labels; one row at a time is easiest to apply in walking order).
+5. **Receiving project** (decision 4): iPad + Bluetooth 2D scanner, LPN labels printed by the WMS.
+6. **Security, at the end:** rotate the production `INTERNAL_API_KEY` and the picking device tokens; retire the old
+   `nandu` / `manager` accounts (after the new personal admin account exists); delete `receiving-check-dev` and, when no
+   longer needed, the staging environment.
+
+Every future schema change: a new Alembic migration, tested locally, rehearsed on staging, then merged; the Pre-deploy step
+runs it. Back up production first.
 
 ## 5. New PC setup (Windows)
 
@@ -289,7 +342,7 @@
 6. **Run the checks:**
    ```powershell
    .venv\Scripts\ruff check .
-   .venv\Scripts\python -m pytest -q                       # expect 69 passed
+   .venv\Scripts\python -m pytest -q                       # expect 162 passed
    cd services\picking-service; ..\..\.venv\Scripts\python -m pytest -q; cd ..\..   # expect 9 passed
    ```
 
@@ -297,9 +350,9 @@
 
 Open Claude Code in the repo folder and paste:
 
-> Read HANDOFF.md, WMS_Restructure_Prompt.md, docs/CHANGELOG.md and docs/DEPLOY_1B.md. We are on branch
-> main. 1a, 1b-a and 1b-b are deployed (main = 330eb06, production at migration 0003). Do not deploy, do not push to main, and never run anything
+> Read HANDOFF.md, WMS_Restructure_Prompt.md, docs/CHANGELOG.md, docs/DEPLOY_1B.md and docs/DEPLOY_PART2_LOCATIONS.md.
+> We are on branch main. 1a, 1b and Part 2 locations are deployed (main = 3ab3c0b, production at migration 0004). Do not deploy, do not push to main, and never run anything
 > against the production database unless I explicitly say so in that message. First verify my new PC
 > setup (section 5): .venv, .env pointing at a LOCAL database, warehouse_dev and warehouse_test exist,
 > `alembic upgrade head`, ruff and both test suites pass. Report the results. Then wait for my
-> decisions on the open items in section 2 before changing anything.
+> decisions on the next steps in section 4 before changing anything.
