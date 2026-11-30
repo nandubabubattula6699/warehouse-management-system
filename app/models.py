@@ -5,6 +5,7 @@ from sqlalchemy.orm import relationship
 from .database import Base
 from .inventory_slots import ACTIVE_SLOT_EXPRESSIONS, ACTIVE_SLOT_INDEX, ACTIVE_SLOT_WHERE
 from .location_codes import ITEM_LOCATION_CHECK, ITEM_LOCATION_CHECK_NAME, LOCATION_CHANGE_ACTIONS_CHECK, LOCATION_CHECKS
+from .lpn import LPN_CODE_CHECK, LPN_STATUS_CHECK, MAX_BATCH
 
 
 class Location(Base):
@@ -52,6 +53,42 @@ class LocationChange(Base):
     changed_by = Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=False, index=True)
 
     __table_args__ = (CheckConstraint(LOCATION_CHANGE_ACTIONS_CHECK, name="ck_location_changes_action"),)
+
+
+class LpnLabelBatch(Base):
+    """A range of LPN numbers the WMS issued and printed (migration 0005)."""
+    __tablename__ = "lpn_label_batches"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    first_no = Column(Integer, nullable=False)
+    last_no = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_by = Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=False, index=True)
+
+    __table_args__ = (CheckConstraint(f"first_no >= 1 AND last_no >= first_no AND last_no - first_no < {MAX_BATCH}",
+                                      name="ck_lpn_label_batches_range"),)
+
+
+class Lpn(Base):
+    """One printed LPN number. PRINTED -> USED (one box forever) or VOID; enforced by the lpns_guard trigger."""
+    __tablename__ = "lpns"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    code = Column(String(11), nullable=False)
+    number = Column(Integer, nullable=False)
+    batch_id = Column(BigInteger, ForeignKey("lpn_label_batches.id", ondelete="RESTRICT"), nullable=False, index=True)
+    status = Column(String(10), nullable=False, server_default="PRINTED")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    used_by = Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=True, index=True)
+
+    __table_args__ = (
+        UniqueConstraint("code", name="uq_lpns_code"),
+        UniqueConstraint("number", name="uq_lpns_number"),
+        CheckConstraint(LPN_CODE_CHECK, name="ck_lpns_code"),
+        CheckConstraint(LPN_STATUS_CHECK, name="ck_lpns_status"),
+        Index("ix_lpns_status", "status"),
+    )
 
 
 class WarehouseLocation(Base):

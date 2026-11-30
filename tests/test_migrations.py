@@ -22,7 +22,7 @@ from tests.conftest import ROOT, TEST_DB_URL, _ensure_database_exists
 MIGR_DB_URL = urlunsplit(urlsplit(TEST_DB_URL)._replace(path="/warehouse_migrations_test"))
 assert urlsplit(MIGR_DB_URL).path.endswith("_test")  # same local *_test safety rule as conftest
 
-HEAD = "0004"
+HEAD = "0005"
 
 
 def test_models_match_migrated_schema():
@@ -347,4 +347,4 @@ def test_0004_downgrade_refuses_while_rows_are_linked(migr_engine):
         conn.execute(text("UPDATE inventory_items SET location_id = (SELECT id FROM locations)"))
     r = _alembic("downgrade", "0003", ok=False)
     assert r.returncode != 0 and "Downgrade 0004 refused" in r.stderr
-    assert f"{HEAD} (head)" in _alembic("current").stdout
+    assert _alembic("current").stdout.strip().startswith("0004")

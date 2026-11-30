@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Alexander Warehouse OS - LPN box labels</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=36.0">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=36.0">
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <header class="bg-slate-900 border-b border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h1 class="text-lg font-black tracking-wider uppercase text-white">LPN box labels</h1>
+      <p class="text-xs text-slate-400">Admin / manager. Issue the next numbers, print them (4x6, QR + Code 128, number only). Each number goes on one box, forever.</p>
+    </div>
+    <div class="flex gap-2 text-xs">
+      <a href="/receiving" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl font-semibold">Receiving</a>
+      <a href="/" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl font-semibold">Dashboard</a>
+    </div>
+  </header>
+  <main class="max-w-4xl mx-auto px-4 py-6 space-y-6">
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+      <h2 class="text-sm font-bold uppercase text-slate-300">Issue new numbers</h2>
+      <div class="flex flex-wrap items-center gap-2">
+        <input id="issueCount" type="number" min="1" max="1000" value="100" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 w-28 text-sm">
+        <button id="issueBtn" type="button" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-4 py-2 rounded-lg text-sm">Issue</button>
+        <span class="text-xs text-slate-400">They are recorded as "printed, not used" until a box is received with them.</span>
+      </div>
+    </section>
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+      <h2 class="text-sm font-bold uppercase text-slate-300">Batches</h2>
+      <div class="overflow-x-auto">
+        <table class="w-full text-xs">
+          <thead class="text-slate-400 uppercase"><tr>
+            <th class="text-left py-1 pr-3">Range</th><th class="text-right pr-3">Count</th><th class="text-right pr-3">Not used</th>
+            <th class="text-right pr-3">Used</th><th class="text-right pr-3">Void</th><th class="text-left pr-3">Issued by</th><th></th></tr></thead>
+          <tbody id="batches"></tbody>
+        </table>
+      </div>
+    </section>
+    <div id="toast" class="fixed bottom-4 right-4 max-w-md px-4 py-3 rounded-xl text-sm font-semibold shadow-xl" hidden></div>
+  </main>
+  <script src="/static/receiving_common.js?v=36.0"></script>
+  <script>
+    async function loadBatches() {
+      const { res, data } = await getJson("/api/lpn/batches");
+      const tbody = document.getElementById("batches");
+      tbody.textContent = "";
+      if (!res.ok) { showToast(data.detail || "Could not load", "error"); return; }
+      data.forEach(b => {
+        const tr = el("tr", "border-t border-slate-800");
+        [`${b.first} – ${b.last}`, b.count, b.printed_not_used, b.used, b.void, b.created_by || ""].forEach((v, i) =>
+          tr.appendChild(el("td", i === 0 ? "py-1 pr-3 font-mono" : (i < 5 ? "text-right pr-3" : "pr-3"), v)));
+        const td = el("td", "text-right");
+        if (b.printed_not_used) {
+          const a = el("a", "underline text-amber-300", "Print");
+          a.href = `/api/lpn/batches/${b.id}/labels.pdf`;
+          a.target = "_blank";
+          td.appendChild(a);
+        }
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      });
+    }
+    document.getElementById("issueBtn").addEventListener("click", async () => {
+      const n = parseInt(document.getElementById("issueCount").value, 10);
+      if (!confirm(`Issue ${n} new LPN numbers?`)) return;
+      const { res, data } = await postJson("/api/lpn/batches", { count: n });
+      if (!res.ok) { showToast(data.detail || "Not issued", "error"); return; }
+      showToast(`Issued ${data.first} – ${data.last}`, "success");
+      loadBatches();
+      window.open(`/api/lpn/batches/${data.id}/labels.pdf`, "_blank");
+    });
+    loadBatches();
+  </script>
+</body>
+</html>

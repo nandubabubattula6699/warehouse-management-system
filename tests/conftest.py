@@ -77,9 +77,11 @@ from app.database import SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import WarehouseUser  # noqa: E402
 
-TABLES = ["stock_movements", "location_changes", "inventory_items", "locations", "inbound_shipment_items",
-          "inbound_shipments", "warehouse_users", "warehouse_locations"]
-APPEND_ONLY_TRIGGER = "trg_location_changes_append_only"  # test cleanup only: production never disables it
+TABLES = ["stock_movements", "location_changes", "lpns", "lpn_label_batches", "inventory_items", "locations",
+          "inbound_shipment_items", "inbound_shipments", "warehouse_users", "warehouse_locations"]
+# Append-only / never-delete guards, switched off only while the test cleanup truncates (production never does this).
+GUARD_TRIGGERS = [("location_changes", "trg_location_changes_append_only"), ("lpns", "trg_lpns_guard"),
+                  ("lpns", "trg_lpns_no_truncate")]
 
 PASSWORD = "Correct-Horse-Battery-9"
 
@@ -107,9 +109,11 @@ def _schema():
 @pytest.fixture(autouse=True)
 def _clean_tables():
     with engine.begin() as conn:
-        conn.execute(text(f"ALTER TABLE location_changes DISABLE TRIGGER {APPEND_ONLY_TRIGGER}"))
+        for table, trigger in GUARD_TRIGGERS:
+            conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER {trigger}"))
         conn.execute(text("TRUNCATE " + ", ".join(TABLES) + " RESTART IDENTITY CASCADE"))
-        conn.execute(text(f"ALTER TABLE location_changes ENABLE TRIGGER {APPEND_ONLY_TRIGGER}"))
+        for table, trigger in GUARD_TRIGGERS:
+            conn.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER {trigger}"))
     yield
 
 

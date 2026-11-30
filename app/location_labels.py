@@ -116,19 +116,22 @@ def _centered(c, text, font, size, x, y):
 
 def _draw_portrait(c, loc, qr_data, W, H):
     """4x6 style: code on top, description, PART 2, a line, big QR, then the Code 128 barcode at the bottom."""
+    draw_portrait_label(c, loc.code, describe(loc), "PART 2" + ("" if loc.is_active else " · DEACTIVATED"), qr_data, W, H)
+
+
+def draw_portrait_label(c, code: str, desc: str, tag: str, qr_data: str, W: float, H: float):
+    """The shared 4x6 layout (location and LPN labels): code, description, tag, line, QR, Code 128 of the code."""
     m = 0.18 * inch
     cx = W / 2.0
     inner = W - 2 * m
     y = H - m
-    code_size = _fit(loc.code, "Helvetica-Bold", inner, start=H * 0.14, smallest=14)
+    code_size = _fit(code, "Helvetica-Bold", inner, start=H * 0.14, smallest=14)
     y -= code_size * 0.82
     c.setFillColor(colors.black)
-    _centered(c, loc.code, "Helvetica-Bold", code_size, cx, y)
-    desc = describe(loc)
+    _centered(c, code, "Helvetica-Bold", code_size, cx, y)
     desc_size = _fit(desc, "Helvetica", inner, start=H * 0.042, smallest=8)
     y -= desc_size * 1.7
     _centered(c, desc, "Helvetica", desc_size, cx, y)
-    tag = "PART 2" + ("" if loc.is_active else " · DEACTIVATED")
     tag_size = H * 0.036
     y -= tag_size * 1.5
     _centered(c, tag, "Helvetica-Bold", tag_size, cx, y)
@@ -147,9 +150,9 @@ def _draw_portrait(c, loc, qr_data, W, H):
     _draw_qr(c, qr_data, cx - qr_size / 2.0, qr_y, qr_size)
     _centered(c, "QR: phone camera", "Helvetica", note_size, cx, qr_y - note_size * 1.4)
 
-    _draw_barcode(c, loc.code, cx, bar_y, inner, bar_h)
+    _draw_barcode(c, code, cx, bar_y, inner, bar_h)
     code_txt = max(9.0, H * 0.03)
-    _centered(c, loc.code, "Helvetica-Bold", code_txt, cx, bar_y - code_txt * 1.1)
+    _centered(c, code, "Helvetica-Bold", code_txt, cx, bar_y - code_txt * 1.1)
     _centered(c, "Barcode: scanner gun", "Helvetica", note_size, cx, bar_y - code_txt * 1.1 - note_size * 1.3)
 
 
@@ -191,6 +194,22 @@ def build_labels_pdf(locations, base_url: str, width_in: float, height_in: float
         c.setFillColor(colors.white)
         c.rect(0, 0, W, H, stroke=0, fill=1)
         draw(c, loc, qr_content(qr_template, base_url, loc.code), W, H)
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def build_lpn_labels_pdf(codes, width_in: float = 4.0, height_in: float = 6.0) -> bytes:
+    """LPN box labels: the same 4x6 layout; QR and Code 128 hold the LPN number only (no link)."""
+    W, H = width_in * inch, height_in * inch
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(W, H))
+    c.setTitle("Alexander Warehouse - LPN box labels")
+    c.setAuthor("Alexander Warehouse OS")
+    for code in codes:
+        c.setFillColor(colors.white)
+        c.rect(0, 0, W, H, stroke=0, fill=1)
+        draw_portrait_label(c, code, "Box label (LPN) · one box only", "PART 2 RECEIVING", code, W, H)
         c.showPage()
     c.save()
     return buf.getvalue()

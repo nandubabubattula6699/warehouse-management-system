@@ -518,6 +518,11 @@ def reactivate_item(item_id: int, db: Session = Depends(get_db), user: Warehouse
     return _set_active(item_id, True, db, user)
 
 
+# Part 2 receiving (LPN labels, receipts, box scan, approval, put-away): app/receiving_api.py
+from app.receiving_api import router as receiving_router  # noqa: E402
+app.include_router(receiving_router)
+
+
 # ----------------------------------------------------------------------------- Part 2 locations (row-size import)
 LOCATION_IMPORT_MAX_BYTES = 2 * 1024 * 1024
 
