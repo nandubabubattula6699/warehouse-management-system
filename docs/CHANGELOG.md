@@ -1,5 +1,27 @@
 # Changelog
 
+## Part 2 receiving (branch `feature/receiving`, not deployed)
+
+Part 2 only; Allbirds is never touched. Stock changes only through recorded movements.
+
+- **LPN labels (migration 0005):** `/lpn` (admin / manager) issues the next range (`LPN00000001`...), each number recorded
+  PRINTED ("printed, not used"); 4x6 PDF in the location-label layout, QR and Code 128 hold the number only. A DB trigger
+  allows only PRINTED -> USED / VOID and no deletes, so a number is never reused. Unknown / used / void numbers are refused.
+- **Receipts (migration 0006):** `/receiving` starts a receipt with the PO (date automatic). Optional packing list
+  (CSV / XLSX, header auto-detected, lines summed per style / color / size; unreadable or bad quantities refuse the file)
+  and BOL (kept as attachment). Files are stored in the database and never deleted.
+- **Box scan:** `/receiving/<id>`: scan the LPN (Bluetooth scanner, typed, or QR from a camera photo) -> "Upload image"
+  (sent to the vision service; only style, color, size, qty are kept) or "Enter manually" -> edit / add / remove rows ->
+  Confirm. Box, rows and photo are stored; the LPN becomes USED. One box per LPN forever.
+- **Finish:** compare per style / color / size (expected, received, difference); FINISHED closes scanning. Excel report
+  per PO (summary, every LPN with its rows, totals, differences).
+- **Approve (supervisor):** stock added to Part 2 at `R-RECV`, one `RECEIPT` movement per LPN row. Differences from the
+  packing list must be accepted explicitly with a note.
+- **Put-away:** `/putaway`: scan the LPN, scan the shelf / ground / wall label -> its rows move from `R-RECV` to that spot
+  (`PUTAWAY_OUT` / `PUTAWAY_IN`, linked to the location, D3 enforcement respected). Refused if not approved, already put
+  away, not a storage spot, or R-RECV holds less than the box.
+- Main page: Receiving, Put-away and LPN Labels buttons.
+
 ## Part 2 locations, step B (branch `feature/part2-locations`, not deployed)
 
 - Migration `0004`: new table `locations` (Part 2 location master) and an empty, nullable `inventory_items.location_id`.

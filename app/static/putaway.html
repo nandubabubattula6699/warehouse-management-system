@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Alexander Warehouse OS - Put-away</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=36.0">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=36.0">
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <header class="bg-slate-900 border-b border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-lg font-black tracking-wider uppercase text-white">Put-away · Part 2</h1>
+    <div class="flex gap-2 text-xs">
+      <a href="/receiving" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl font-semibold">Receiving</a>
+      <a href="/" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl font-semibold">Dashboard</a>
+    </div>
+  </header>
+  <main class="max-w-xl mx-auto px-4 py-6 space-y-5">
+    <section id="stepLpn" class="bg-slate-900 border border-amber-500/40 rounded-2xl p-5 space-y-3">
+      <h2 class="text-sm font-bold uppercase text-amber-300">1. Scan the box label (LPN)</h2>
+      <input id="lpnInput" type="text" placeholder="LPN00000001" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-4 text-xl font-mono uppercase" autofocus>
+      <label class="flex items-center justify-center gap-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-xl px-4 py-4 font-bold cursor-pointer">
+        📷 Scan QR with the camera <input id="lpnCamera" type="file" accept="image/*" capture="environment" class="hidden">
+      </label>
+    </section>
+    <section id="stepLoc" class="bg-slate-900 border border-sky-500/40 rounded-2xl p-5 space-y-3" hidden>
+      <div class="flex items-baseline justify-between"><span id="boxLpn" class="text-2xl font-black font-mono"></span><span id="boxPo" class="text-xs text-slate-400"></span></div>
+      <div id="boxLines" class="text-sm text-slate-200 space-y-0.5"></div>
+      <h2 class="text-sm font-bold uppercase text-sky-300 pt-2">2. Scan the shelf location label</h2>
+      <input id="locInput" type="text" placeholder="R3-S5-L2" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-4 text-xl font-mono uppercase">
+      <label class="flex items-center justify-center gap-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-xl px-4 py-4 font-bold cursor-pointer">
+        📷 Scan QR with the camera <input id="locCamera" type="file" accept="image/*" capture="environment" class="hidden">
+      </label>
+      <div id="moveBox" class="space-y-2" hidden>
+        <div class="text-center text-lg">Move to <span id="targetLoc" class="font-black font-mono text-sky-300"></span></div>
+        <button id="moveBtn" type="button" class="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl px-4 py-5 text-xl font-black">Move box here</button>
+      </div>
+      <button id="restartBtn" type="button" class="w-full text-xs text-slate-400 underline">Start over</button>
+    </section>
+    <div id="toast" class="fixed bottom-4 right-4 max-w-md px-4 py-3 rounded-xl text-sm font-semibold shadow-xl" hidden></div>
+  </main>
+  <script src="/static/receiving_common.js?v=36.0"></script>
+  <script>
+    let current = null, target = null;
+    function restart() {
+      current = null; target = null;
+      document.getElementById("stepLoc").hidden = true;
+      document.getElementById("moveBox").hidden = true;
+      document.getElementById("stepLpn").hidden = false;
+      document.getElementById("lpnInput").focus();
+    }
+    async function onLpn(raw) {
+      const { res, data } = await getJson(`/api/putaway/lpn/${encodeURIComponent(raw.trim())}`);
+      if (!res.ok) { showToast(data.detail || "Unknown box", "error"); return; }
+      if (!data.ready) {
+        showToast(data.putaway_location ? `${data.lpn} is already at ${data.putaway_location}`
+                                        : `${data.lpn}: receipt PO ${data.po_number} is ${data.receipt_status}, not approved yet`, "error");
+        return;
+      }
+      current = data;
+      document.getElementById("boxLpn").textContent = data.lpn;
+      document.getElementById("boxPo").textContent = `PO ${data.po_number} · ${data.pieces} pcs`;
+      const lines = document.getElementById("boxLines");
+      lines.textContent = "";
+      data.lines.forEach(l => lines.appendChild(el("div", "", `${l.style} · ${l.color} · ${l.size} · ${l.qty}`)));
+      document.getElementById("stepLpn").hidden = true;
+      document.getElementById("stepLoc").hidden = false;
+      document.getElementById("locInput").focus();
+    }
+    function onLoc(raw) {
+      target = String(raw).trim().replace(/\/+$/, "").split("/").pop().toUpperCase();
+      document.getElementById("targetLoc").textContent = target;
+      document.getElementById("moveBox").hidden = false;
+    }
+    wireScanBox("lpnInput", "lpnCamera", onLpn);
+    wireScanBox("locInput", "locCamera", onLoc);
+    document.getElementById("restartBtn").addEventListener("click", restart);
+    document.getElementById("moveBtn").addEventListener("click", async () => {
+      if (!current || !target) return;
+      const { res, data } = await postJson("/api/putaway", { lpn: current.lpn, location: target });
+      if (!res.ok) { showToast(data.detail || "Not moved", "error"); return; }
+      showToast(`${data.lpn}: ${data.pieces} pcs moved to ${data.location}`, "success");
+      restart();
+    });
+  </script>
+</body>
+</html>

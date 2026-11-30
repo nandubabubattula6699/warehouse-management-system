@@ -302,3 +302,32 @@ def approve(receipt_id: int, payload: ApprovePayload, db: Session = Depends(get_
     db.commit()
     db.refresh(receipt)
     return {**receipt_detail(db, receipt), "approved": result}
+
+
+# ----------------------------------------------------------------------------- 6. Put-away
+class PutawayPayload(BaseModel):
+    lpn: str
+    location: str             # scanned location label (QR link, Code 128 code or typed)
+
+
+@router.get("/putaway", include_in_schema=False)
+def putaway_page(request: Request, db: Session = Depends(get_db)):
+    return _page(request, db, "putaway.html")
+
+
+@router.get("/api/putaway/lpn/{code}")
+def putaway_check(code: str, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_user)):
+    """READ ONLY: the scanned box, its rows and whether it can be put away now."""
+    from app.receipts import find_lpn, putaway_box
+    info = putaway_box(db, find_lpn(db, code).id)
+    info["ready"] = info["receipt_status"] == "APPROVED" and not info["putaway_location"]
+    return info
+
+
+@router.post("/api/putaway")
+def do_putaway(payload: PutawayPayload, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_user)):
+    """Move one box from R-RECV to the scanned storage spot (recorded PUTAWAY_OUT / PUTAWAY_IN). All or nothing."""
+    from app.receipts import putaway
+    result = putaway(db, payload.lpn, payload.location, user.id, actor_name(user))
+    db.commit()
+    return result

@@ -476,3 +476,89 @@ def approve_receipt(db: Session, receipt, user_id: int, actor: str, accept_diffe
     receipt.approval_note = note or None
     db.flush()
     return {"lines": len(lines), "pieces": pieces, "accepted_differences": receipt.accepted_differences}
+
+
+# ----------------------------------------------------------------------------- 6. Put-away: R-RECV -> a storage spot
+def _spot_coords(loc):
+    """The row / section / level values Part 2 inventory rows use for a storage location."""
+    lv = str(loc.level_no)
+    if loc.area == "SHELF":
+        return str(loc.row_no), str(loc.section_no), lv
+    if loc.area in ("GROUND_FRONT", "GROUND_BACK"):
+        return str(loc.row_no), "FRONT" if loc.area == "GROUND_FRONT" else "BACK", lv
+    return "WALL", "FRONT" if loc.area == "WALL_FRONT" else "BACK", lv
+
+
+def putaway_box(db: Session, lpn_id: int) -> dict:
+    """What scanning this LPN means for put-away (read only): its receipt, rows and whether it can move."""
+    from app.models import Location, Lpn, ReceiptBox, ReceiptBoxLine
+    lpn = db.get(Lpn, lpn_id)
+    box = db.query(ReceiptBox).filter(ReceiptBox.lpn_id == lpn_id).first()
+    if not box:
+        raise HTTPException(status_code=409, detail=f"{lpn.code} has not been received on any receipt.")
+    receipt = get_receipt(db, box.receipt_id)
+    lines = (db.query(ReceiptBoxLine).filter(ReceiptBoxLine.box_id == box.id).order_by(ReceiptBoxLine.line_no).all())
+    done = db.get(Location, box.putaway_location_id).code if box.putaway_location_id else None
+    return {"lpn": lpn.code, "box_id": box.id, "receipt_id": receipt.id, "po_number": receipt.po_number,
+            "receipt_status": receipt.status, "putaway_location": done,
+            "lines": [{"style": x.style, "color": x.color, "size": x.size, "qty": x.qty} for x in lines],
+            "pieces": sum(x.qty for x in lines)}
+
+
+def find_lpn(db: Session, raw: str):
+    from app.lpn import LPN_RE, normalize_lpn
+    from app.models import Lpn
+    code = normalize_lpn(raw)
+    if not LPN_RE.match(code):
+        raise HTTPException(status_code=400, detail=f"'{code}' is not an LPN number (LPN + 8 digits).")
+    lpn = db.query(Lpn).filter(Lpn.code == code).first()
+    if not lpn:
+        raise HTTPException(status_code=404, detail=f"{code} was never issued by the WMS.")
+    return lpn
+
+
+def putaway(db: Session, lpn_raw: str, location_raw: str, user_id: int, actor: str) -> dict:
+    """Caller commits. Moves every row of one received, approved, not-yet-stored box from R-RECV to a storage spot:
+    PUTAWAY_OUT on the R-RECV row, PUTAWAY_IN on the spot's row, both recorded under the worker. All or nothing."""
+    from sqlalchemy import func as sa_func
+
+    from app.location_labels import normalize_scan
+    from app.models import Location, ReceiptBox, StockMovement
+    lpn = find_lpn(db, lpn_raw)
+    info = putaway_box(db, lpn.id)
+    box = db.query(ReceiptBox).filter(ReceiptBox.id == info["box_id"]).with_for_update().one()
+    if info["receipt_status"] != "APPROVED":
+        raise HTTPException(status_code=409, detail=f"{lpn.code}: receipt #{info['receipt_id']} (PO {info['po_number']}) "
+                                                    "is not approved yet, so the box is not in stock.")
+    if box.putaway_location_id:
+        raise HTTPException(status_code=409, detail=f"{lpn.code} is already put away at {info['putaway_location']}.")
+    code = normalize_scan(location_raw)
+    loc = db.query(Location).filter(Location.code == code).first()
+    if not loc or not loc.is_active:
+        raise HTTPException(status_code=404, detail=f"Location '{code}' is not an active location.")
+    if loc.location_type != "STORAGE":
+        raise HTTPException(status_code=409, detail=f"{code} is not a storage spot. Scan the shelf, ground or wall label.")
+    row_pos, section, level = _spot_coords(loc)
+    reason = f"Put-away {lpn.code} R-RECV -> {code} (receipt #{info['receipt_id']}, PO {info['po_number']})"[:255]
+    for line in info["lines"]:
+        src = _part2_row_at(db, line["style"], line["color"], line["size"], RECEIVING_CODE, None, None)
+        have = src.quantity if src else 0
+        if have < line["qty"]:
+            raise HTTPException(status_code=409, detail=(
+                f"R-RECV holds only {have} of {line['style']} / {line['color']} / {line['size']}, the box says "
+                f"{line['qty']}. Check R-RECV before moving this box. Nothing was changed."))
+        src.quantity -= line["qty"]
+        db.add(StockMovement(item_id=src.id, style=src.style, change_amount=-line["qty"], quantity_after=src.quantity,
+                             movement_type="PUTAWAY_OUT", reason=reason, staff_name=actor))
+        dst = (_part2_row_at(db, line["style"], line["color"], line["size"], row_pos, section, level)
+               or _new_part2_row(db, line["style"], line["color"], line["size"], row_pos, section, level))
+        dst.quantity += line["qty"]
+        dst.location_id = loc.id
+        db.add(StockMovement(item_id=dst.id, style=dst.style, change_amount=line["qty"], quantity_after=dst.quantity,
+                             movement_type="PUTAWAY_IN", reason=reason, staff_name=actor))
+        db.flush()
+    box.putaway_location_id = loc.id
+    box.putaway_at = sa_func.now()
+    box.putaway_by = user_id
+    db.flush()
+    return {"lpn": lpn.code, "location": code, "lines": info["lines"], "pieces": info["pieces"]}
