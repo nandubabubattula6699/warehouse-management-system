@@ -296,3 +296,95 @@ def confirm_box(db: Session, receipt, lpn_raw: str, method: str, lines, user_id:
     lpn.used_by = user_id
     db.flush()
     return {"box_id": box.id, "lpn": lpn.code, "lines": rows, "pieces": sum(r["qty"] for r in rows)}
+
+
+# ----------------------------------------------------------------------------- 4. Finish, compare, report
+def compare(db: Session, receipt_id: int) -> dict:
+    """Packing list vs received boxes, per style / color / size: expected, received, difference (received - expected)."""
+    from app.models import ReceiptBox, ReceiptBoxLine
+    rows = {}
+    for e in expected_lines(db, receipt_id):
+        rows.setdefault((e.style, e.color, e.size), [0, 0])[0] += e.qty
+    for style, color, size, qty in (db.query(ReceiptBoxLine.style, ReceiptBoxLine.color, ReceiptBoxLine.size, ReceiptBoxLine.qty)
+                                    .join(ReceiptBox, ReceiptBox.id == ReceiptBoxLine.box_id)
+                                    .filter(ReceiptBox.receipt_id == receipt_id)):
+        rows.setdefault((style, color, size), [0, 0])[1] += qty
+    lines = [{"style": s, "color": c, "size": z, "expected": e, "received": r, "difference": r - e}
+             for (s, c, z), (e, r) in sorted(rows.items())]
+    diffs = [x for x in lines if x["difference"]]
+    return {"has_packing_list": current_packing_list(db, receipt_id) is not None, "lines": lines,
+            "expected_total": sum(x["expected"] for x in lines), "received_total": sum(x["received"] for x in lines),
+            "differences": diffs, "balanced": not diffs}
+
+
+def finish_receipt(db: Session, receipt, user_id: int):
+    """Caller commits. No more boxes or files after this; the supervisor reviews and approves."""
+    from sqlalchemy import func as sa_func
+
+    from app.models import ReceiptBox
+    require_open(receipt)
+    if not db.query(ReceiptBox).filter(ReceiptBox.receipt_id == receipt.id).count():
+        raise HTTPException(status_code=400, detail="No boxes scanned yet: nothing to finish.")
+    receipt.status = "FINISHED"
+    receipt.finished_at = sa_func.now()
+    receipt.finished_by = user_id
+    db.flush()
+
+
+def report_xlsx(db: Session, receipt) -> bytes:
+    """Excel report per PO: summary, every LPN with its rows, totals per style/color/size, differences."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    from app.models import WarehouseUser
+    names = dict(db.query(WarehouseUser.id, WarehouseUser.full_name))
+    boxes = box_rows(db, receipt.id)
+    cmp = compare(db, receipt.id)
+    bold, grey, red = Font(bold=True), PatternFill("solid", fgColor="E7E6E6"), PatternFill("solid", fgColor="F8CBAD")
+
+    def header(ws, cols):
+        ws.append(cols)
+        for c in ws[ws.max_row]:
+            c.font, c.fill = bold, grey
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Summary"
+    for k, v in (("PO", receipt.po_number), ("Receipt #", receipt.id), ("Date", str(receipt.receipt_date)),
+                 ("Status", receipt.status), ("Total boxes", len(boxes)), ("Total qty received", cmp["received_total"]),
+                 ("Total qty on packing list", cmp["expected_total"] if cmp["has_packing_list"] else "no packing list"),
+                 ("Difference (received - expected)", cmp["received_total"] - cmp["expected_total"]),
+                 ("Lines with a difference", len(cmp["differences"])),
+                 ("Started by", names.get(receipt.created_by)), ("Finished by", names.get(receipt.finished_by)),
+                 ("Finished at", str(receipt.finished_at or "")), ("Approved by", names.get(receipt.approved_by)),
+                 ("Approved at", str(receipt.approved_at or "")), ("Approval note", receipt.approval_note or "")):
+        ws.append([k, v])
+        ws[ws.max_row][0].font = bold
+    ws.column_dimensions["A"].width, ws.column_dimensions["B"].width = 34, 40
+
+    ws = wb.create_sheet("Boxes")
+    header(ws, ["LPN", "Style", "Color", "Size", "Qty", "Entry", "Confirmed by", "Confirmed at", "Put-away location"])
+    for b in boxes:
+        for line in b["lines"]:
+            ws.append([b["lpn"], line["style"], line["color"], line["size"], line["qty"], b["entry_method"],
+                       b["confirmed_by"], str(b["confirmed_at"]), b["putaway_location"] or ""])
+    for col, w in zip("ABCDEFGHI", (14, 18, 18, 12, 8, 9, 22, 28, 16)):
+        ws.column_dimensions[col].width = w
+
+    for title, lines in (("Totals", cmp["lines"]), ("Differences", cmp["differences"])):
+        ws = wb.create_sheet(title)
+        header(ws, ["Style", "Color", "Size", "Expected", "Received", "Difference"])
+        for x in lines:
+            ws.append([x["style"], x["color"], x["size"], x["expected"], x["received"], x["difference"]])
+            if x["difference"]:
+                for c in ws[ws.max_row]:
+                    c.fill = red
+        ws.append(["TOTAL", "", "", sum(x["expected"] for x in lines), sum(x["received"] for x in lines),
+                   sum(x["difference"] for x in lines)])
+        for c in ws[ws.max_row]:
+            c.font = bold
+        for col, w in zip("ABCDEF", (18, 18, 12, 10, 10, 11)):
+            ws.column_dimensions[col].width = w
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

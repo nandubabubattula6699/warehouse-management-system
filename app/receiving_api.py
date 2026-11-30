@@ -255,3 +255,32 @@ def box_photo(receipt_id: int, box_id: int, db: Session = Depends(get_db), user:
     if not box or box.photo is None:
         raise HTTPException(status_code=404, detail="No photo for this box.")
     return Response(content=box.photo, media_type=box.photo_content_type or "image/jpeg")
+
+
+# ----------------------------------------------------------------------------- 4. Finish, compare, report
+@router.get("/api/receipts/{receipt_id}/compare")
+def receipt_compare(receipt_id: int, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_user)):
+    from app.receipts import compare, get_receipt
+    get_receipt(db, receipt_id)
+    return compare(db, receipt_id)
+
+
+@router.post("/api/receipts/{receipt_id}/finish")
+def finish(receipt_id: int, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_user)):
+    """Close the receipt for scanning (who / when recorded). Stock does not change until a supervisor approves."""
+    from app.receipts import finish_receipt, get_receipt
+    receipt = get_receipt(db, receipt_id, for_update=True)
+    finish_receipt(db, receipt, user.id)
+    db.commit()
+    db.refresh(receipt)
+    return receipt_detail(db, receipt)
+
+
+@router.get("/api/receipts/{receipt_id}/report.xlsx")
+def receipt_report(receipt_id: int, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_user)):
+    from app.receipts import get_receipt, report_xlsx
+    receipt = get_receipt(db, receipt_id)
+    safe_po = "".join(ch for ch in receipt.po_number if ch.isalnum() or ch in "-_")[:40] or "PO"
+    return Response(content=report_xlsx(db, receipt),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="receipt_{receipt.id}_{safe_po}.xlsx"'})

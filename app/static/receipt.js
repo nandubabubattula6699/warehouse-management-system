@@ -176,6 +176,42 @@ document.getElementById("confirmBoxBtn").addEventListener("click", async () => {
   load();
 });
 
+// ---------------------------------------------------------------- 4. Compare, finish, report
+let comparison = null;
+
+async function renderCompare() {
+  const { res, data } = await getJson(`/api/receipts/${RECEIPT_ID}/compare`);
+  if (!res.ok) return;
+  comparison = data;
+  const holder = document.getElementById("compare");
+  holder.textContent = "";
+  holder.appendChild(el("div", "text-xs mb-2 " + (data.balanced ? "text-emerald-300" : "text-amber-300"),
+    (data.has_packing_list ? "" : "No packing list uploaded: every received line counts as a difference. ") +
+    `Expected ${data.expected_total} · received ${data.received_total} · ` +
+    (data.balanced ? "no differences" : `${data.differences.length} line(s) differ`)));
+  if (data.lines.length) {
+    holder.appendChild(table(["Style", "Color", "Size", "Expected", "Received", "Diff"],
+      data.lines.map(x => ({ cells: [x.style, x.color, x.size, x.expected, x.received, x.difference > 0 ? `+${x.difference}` : x.difference],
+                             cls: x.difference ? "text-amber-200" : "" })), 3));
+  }
+  document.getElementById("finishBtn").hidden = !(receipt.status === "OPEN" && receipt.box_count > 0);
+  const rep = document.getElementById("reportLink");
+  rep.hidden = receipt.box_count === 0;
+  rep.href = `/api/receipts/${RECEIPT_ID}/report.xlsx`;
+  if (typeof renderApprove === "function") renderApprove();
+}
+
+document.getElementById("finishBtn").addEventListener("click", async () => {
+  const msg = comparison && !comparison.balanced
+    ? `${comparison.differences.length} line(s) differ from the packing list. A supervisor will review them.\n\nFinish receiving PO ${receipt.po_number}? No more boxes can be added.`
+    : `Finish receiving PO ${receipt.po_number}? No more boxes can be added.`;
+  if (!confirm(msg)) return;
+  const { res, data } = await postJson(`/api/receipts/${RECEIPT_ID}/finish`, {});
+  if (!res.ok) { showToast(data.detail || "Not finished", "error"); return; }
+  showToast("Receiving finished. Waiting for supervisor approval.", "success");
+  load();
+});
+
 function renderBoxes() {
   document.getElementById("scanSection").hidden = receipt.status !== "OPEN";
   document.getElementById("boxTotals").textContent = `· ${receipt.box_count} box(es), ${receipt.received_pieces} pcs`;
