@@ -2049,16 +2049,18 @@ def get_inbound_shipment_detail(shipment_id: int, db: Session = Depends(get_db))
     return shipment
 
 
-@app.post("/api/inbound/shipments/{shipment_id}/approve", dependencies=ADMIN_ONLY)
+@app.post("/api/inbound/shipments/{shipment_id}/approve")
 def approve_inbound_shipment(
     shipment_id: int,
     payload: InboundApprovePayload,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: WarehouseUser = Depends(require_admin),
 ):
     """
     ADMIN CONFIRMATION:
     When Admin clicks Confirm, all verified line items in the shipment
-    are automatically committed to PostgreSQL inventory and recorded in the audit trail.
+    are automatically committed to PostgreSQL inventory and recorded in the audit trail
+    under the LOGGED-IN admin's name (payload.approved_by is ignored).
     """
     from datetime import datetime
 
@@ -2068,7 +2070,7 @@ def approve_inbound_shipment(
     if shipment.status == "APPROVED":
         raise HTTPException(status_code=400, detail="Shipment has already been approved.")
 
-    admin_name = (payload.approved_by or "Nandu (Admin)").strip()
+    admin_name = _actor_name(user)
     reason_note = f"Approved Inbound Shipment {shipment.shipment_number} (PO: {shipment.po_number or 'N/A'}, Pallets: {shipment.pallets_count})"
     if payload.notes:
         reason_note += f" - {payload.notes.strip()}"

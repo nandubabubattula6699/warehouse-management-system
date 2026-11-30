@@ -126,6 +126,26 @@ def test_sheet_records_the_logged_in_user_not_the_typed_name(p1mgr, db):
     assert db.query(StockMovement).one().staff_name == "Ronaldo Person"
 
 
+def test_inbound_approval_records_the_logged_in_admin_not_the_typed_name(admin, db):
+    from app.models import InboundShipment
+    r = admin.post("/api/inbound/shipments", json={"items": [
+        {"style": "A40000", "size": "9", "line": "4", "section": "2", "level": "1", "quantity": 6}]})
+    assert r.status_code == 200, r.text
+    sid = r.json()["id"]
+    r = admin.post(f"/api/inbound/shipments/{sid}/approve", json={"approved_by": "Somebody Else"})
+    assert r.status_code == 200, r.text
+    mv = db.query(StockMovement).one()
+    assert (mv.movement_type, mv.staff_name) == ("INBOUND_SHIPMENT_APPROVED", "Admintest Person")
+    db.expire_all()
+    assert db.get(InboundShipment, sid).approved_by == "Admintest Person"
+
+
+def test_inbound_vd_on_a_line_is_refused_when_staged(admin, db):
+    r = admin.post("/api/inbound/shipments", json={"items": [
+        {"style": "VDBP-050", "line": "4", "section": "2", "level": "1", "quantity": 6}]})
+    assert r.status_code == 400 and "cannot be placed on Line 4" in r.json()["detail"]
+
+
 # ------------------------------------------------------------------ receiving pages (Part 2 only)
 
 def _receiving_write_routes():
