@@ -100,11 +100,15 @@ class InventoryItem(Base):
     # Part 2 only (DB check): link to the locations master. Empty until a recorded linking step fills it.
     location_id = Column(BigInteger, ForeignKey("locations.id", ondelete="RESTRICT",
                                                  name="fk_inventory_items_location_id"), nullable=True, index=True)
+    # Allbirds only (DB checks): MEN / WOMEN or empty (migration 0004a). Shown as Men / Women.
+    gender = Column(String(10), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     __table_args__ = (
         CheckConstraint(ITEM_LOCATION_CHECK, name=ITEM_LOCATION_CHECK_NAME),
+        CheckConstraint("gender IS NULL OR gender IN ('MEN', 'WOMEN')", name="ck_inventory_items_gender_values"),
+        CheckConstraint("gender IS NULL OR warehouse_part = 'PART_1'", name="ck_inventory_items_gender_part1_only"),
         Index("idx_item_style_loc", "style", "location"),
         Index("idx_item_style_size_color", "style", "size", "color"),
         Index("idx_item_part_line_sec", "warehouse_part", "line", "row_pos", "section", "level"),

@@ -66,6 +66,10 @@ function addSheetRows(count = 1, prefillList = null) {
           class="row-size w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white text-center font-mono focus:border-amber-500 focus:outline-none" />
       </td>
       <td class="py-1.5 px-2">
+        <input type="text" value="${escapeHtml(pf.gender || '')}" placeholder="Men/Women" title="Allbirds only: Men or Women (or empty)"
+          class="row-gender w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white text-center focus:border-amber-500 focus:outline-none" />
+      </td>
+      <td class="py-1.5 px-2">
         <input type="text" value="${escapeHtml(pf.line || '')}" placeholder="1-13"
           class="row-line w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white text-center font-mono focus:border-amber-500 focus:outline-none" />
       </td>
@@ -255,6 +259,7 @@ function loadCsvIntoSheetGrid(e) {
     const iBox = idxOf("BOX #", "TOTAL BOXES", "BOXES", "BOX", "CARTONS", "TOTAL CARTONS", "CARTON", "CTN");
     const iPcs = idxOf("PCS/BOX", "PCS/CARTON", "PCS_PER_BOX", "PCS PER BOX", "PACK");
     const iQty = idxOf("QTY", "QUANTITY", "TOTAL PIECES", "PIECES", "TOTAL QTY", "UNITS", "PCS");
+    const iGender = idxOf("GENDER", "MEN_WOMEN", "MEN/WOMEN");  // optional; Allbirds only (checked by the server)
 
     if (iSku === -1) {
       showToast("CSV must have a SKU or STYLE column header", "error");
@@ -286,6 +291,7 @@ function loadCsvIntoSheetGrid(e) {
         box_num: boxVal,
         pcs_per_box: pcsVal,
         quantity: qtyVal || 0,
+        gender: iGender !== -1 ? ((cols[iGender] || "").trim() || null) : null,
       });
     }
 
@@ -324,9 +330,10 @@ async function submitManagerSheet(directRows = null) {
     const pcsRaw = tr.querySelector(".row-pcs-box").value;
     const pcs_per_box = pcsRaw ? parseInt(pcsRaw, 10) : null;
     const quantity = parseInt(tr.querySelector(".row-qty").value, 10) || 0;
+    const gender = (tr.querySelector(".row-gender").value || "").trim() || null;
 
     rowsPayload.push({
-      action, style, color, size, line, section, level, row_pos, box_num, pcs_per_box, quantity
+      action, style, color, size, line, section, level, row_pos, box_num, pcs_per_box, quantity, gender
     });
   });
   }
@@ -418,14 +425,14 @@ async function searchExistingLocations(e) {
 
   const tbody = document.getElementById("existingLocationsBody");
   if (tbody) {
-    tbody.innerHTML = '<tr><td colspan="12" class="text-center py-8 text-slate-400">Loading locations from PostgreSQL...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="13" class="text-center py-8 text-slate-400">Loading locations from PostgreSQL...</td></tr>';
   }
 
   try {
     const res = await fetch(`/api/location-search?${params.toString()}`);
     const items = await res.json();
     if (!items || items.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="12" class="text-center py-8 text-amber-400">No matching location records found.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="13" class="text-center py-8 text-amber-400">No matching location records found.</td></tr>';
       return;
     }
 
@@ -442,6 +449,13 @@ async function searchExistingLocations(e) {
         </td>
         <td class="py-1.5 px-2">
           <input type="text" value="${escapeHtml(item.size || '')}" class="edit-size w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-white text-center font-mono" />
+        </td>
+        <td class="py-1.5 px-2">${item.warehouse_part === 'PART_1' ? `
+          <select class="edit-gender w-full bg-slate-950 border border-slate-700 rounded px-1 py-1 text-xs text-white">
+            <option value="" ${!item.gender ? 'selected' : ''}>—</option>
+            <option value="MEN" ${item.gender === 'MEN' ? 'selected' : ''}>Men</option>
+            <option value="WOMEN" ${item.gender === 'WOMEN' ? 'selected' : ''}>Women</option>
+          </select>` : `<span class="text-slate-600 text-xs" title="Gender is only for Allbirds rows">—</span>`}
         </td>
         <td class="py-1.5 px-2">
           <input type="text" value="${escapeHtml(item.line || '')}" class="edit-line w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-white text-center font-mono" />
@@ -479,7 +493,7 @@ async function searchExistingLocations(e) {
       </tr>
     `).join("");
   } catch (err) {
-    tbody.innerHTML = '<tr><td colspan="12" class="text-center py-8 text-red-400">Error loading locations.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="13" class="text-center py-8 text-red-400">Error loading locations.</td></tr>';
   }
 }
 
@@ -499,6 +513,8 @@ async function saveExistingRow(itemId, btnEl) {
     quantity: parseInt(tr.querySelector(".edit-qty").value, 10) || 0,
     staff_name: (document.getElementById("sheetStaffInput").value || "Nandu").trim()
   };
+  const genderEl = tr.querySelector(".edit-gender");  // only on Allbirds rows; left out = unchanged
+  if (genderEl) payload.gender = genderEl.value;
 
   try {
     const res = await fetch(`/api/items/${itemId}`, {
