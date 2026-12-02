@@ -28,7 +28,7 @@ function getAlexanderEmptyStateHtml(isTable = true) {
   `;
 
   if (isTable) {
-    return `<tr><td colspan="8" class="text-center py-10 px-4">${content}</td></tr>`;
+    return `<tr><td colspan="9" class="text-center py-10 px-4">${content}</td></tr>`;
   } else {
     return `<div class="bg-white rounded-xl border border-[#c4d3e2] p-5 shadow-sm">${content}</div>`;
   }
@@ -383,7 +383,7 @@ async function loadBatchStylesDetails() {
   if (tbody) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="8" class="text-center py-12 text-slate-400">
+        <td colspan="9" class="text-center py-12 text-slate-400">
           Loading locations for styles: ${escapeHtml(selectedStyles.join(", "))}...
         </td>
       </tr>
@@ -397,7 +397,7 @@ async function loadBatchStylesDetails() {
       if (tbody) {
         tbody.innerHTML = `
           <tr>
-            <td colspan="8" class="text-center py-10 text-amber-400">
+            <td colspan="9" class="text-center py-10 text-amber-400">
               None of the selected styles have records in PostgreSQL.
             </td>
           </tr>
@@ -461,7 +461,7 @@ async function loadBatchStylesDetails() {
     if (tbody) {
       tbody.innerHTML = `
         <tr>
-          <td colspan="8" class="text-center py-10 text-red-400 font-bold">
+          <td colspan="9" class="text-center py-10 text-red-400 font-bold">
             Failed to connect to backend server. Make sure server is running on port 8000.
           </td>
         </tr>
@@ -601,8 +601,12 @@ function renderFilteredRows() {
           ${escapeHtml(item.color || "STANDARD")}
         </td>
 
-        <td class="py-2.5 px-3 text-center font-mono font-bold text-xs text-[#0f172a]">
-          ${escapeHtml(item.size || "OS")}${itemGenderLabel(item) ? ` <span class="ml-1 inline-block px-1.5 py-0.5 rounded text-[10px] font-sans font-bold bg-[#eef2f7] text-[#334155] border border-[#cbd5e1]">${itemGenderLabel(item)}</span>` : ""}
+        <td class="py-2.5 px-3 text-center font-mono font-bold text-xs text-[#0f172a] whitespace-nowrap">
+          ${escapeHtml(item.size || "OS")}
+        </td>
+
+        <td class="py-2.5 px-3 text-center whitespace-nowrap">
+          ${itemGenderLabel(item) ? `<span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-sans font-bold bg-[#eef2f7] text-[#334155] border border-[#cbd5e1]">${itemGenderLabel(item)}</span>` : ""}
         </td>
 
         <td class="py-2.5 px-3 text-center font-mono text-xs text-[#475569]">
@@ -673,9 +677,7 @@ function renderFilteredRows() {
                 </div>
               </div>
               <div class="text-right">
-                <span class="text-[10px] uppercase font-bold text-[#64748b] block">Size</span>
-                <span class="font-mono font-black text-sm text-[#173456] block mt-0.5">${escapeHtml(item.size || 'OS')}</span>
-                ${itemGenderLabel(item) ? `<span class="text-[10px] font-bold text-[#334155] block">${itemGenderLabel(item)}</span>` : ""}
+                <span class="card-size-line font-mono font-black text-sm text-[#173456] block whitespace-nowrap">Size ${escapeHtml(item.size || 'OS')}${itemGenderLabel(item) ? ` · ${itemGenderLabel(item)}` : ""}</span>
               </div>
             </div>
 
