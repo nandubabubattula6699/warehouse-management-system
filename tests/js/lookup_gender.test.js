@@ -56,6 +56,21 @@ test("results table, filter and pick sheet use the gender; Men and Women are nev
   assert.strictEqual((rows.match(/>Men</g) || []).length, 2);
   assert.strictEqual((rows.match(/>Women</g) || []).length, 1);
 
+  // Desktop: 9 cells per row; SIZE holds the size alone (never wraps), GENDER its own centered cell after it
+  const trs = rows.split("</tr>").filter(s => s.includes("<td"));
+  const cells = tr => tr.split("</td>").slice(0, -1).map(c => c.replace(/<[^>]*>/g, "").trim());
+  assert.ok(trs.every(tr => cells(tr).length === 9));
+  assert.deepStrictEqual(trs.map(tr => [cells(tr)[3], cells(tr)[4]]).sort(),
+                         [["9", ""], ["9", "Men"], ["9", "Men"], ["9", "Women"], ["OS", ""]]);
+  assert.ok(trs.every(tr => /<td class="[^"]*text-center[^"]*whitespace-nowrap[^"]*">\s*(9|OS)\s*<\/td>/.test(tr)));
+  // Empty / loading rows span all 9 columns
+  assert.match(ctx.getAlexanderEmptyStateHtml(true), /colspan="9"/);
+
+  // Phone cards: one line "Size 9 · Women" ("Size OS" for Part 2, "Size 9" when not set)
+  const cards = el("styleLocationMobileCards").innerHTML.match(/card-size-line[^>]*>([^<]*)</g)
+    .map(s => s.replace(/^[^>]*>/, "").replace(/<$/, ""));
+  assert.deepStrictEqual(cards.sort(), ["Size 9", "Size 9 · Men", "Size 9 · Men", "Size 9 · Women", "Size OS"]);
+
   el("filterGenderSelect").value = "Women";
   run("renderFilteredRows()");
   assert.strictEqual(el("filteredRowCount").textContent, "Showing 1 of 5 locations");
