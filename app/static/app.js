@@ -172,6 +172,8 @@ function initApp() {
   if (fColor) fColor.addEventListener("change", renderFilteredRows);
   const fSize = document.getElementById("filterSizeSelect");
   if (fSize) fSize.addEventListener("change", renderFilteredRows);
+  const fGender = document.getElementById("filterGenderSelect");
+  if (fGender) fGender.addEventListener("change", renderFilteredRows);
 }
 
 // Ensure execution whether ready or loading
@@ -446,6 +448,13 @@ async function loadBatchStylesDetails() {
         allSizes.map(s => `<option value="${escapeHtml(s)}">Size ${escapeHtml(s)}</option>`).join("");
     }
 
+    const genderSelect = document.getElementById("filterGenderSelect");
+    if (genderSelect) {
+      const present = new Set(batchData.items.map(itemGenderLabel).filter(Boolean));
+      genderSelect.innerHTML = '<option value="ALL">All Genders</option>' +
+        ["Men", "Women"].filter(g => present.has(g)).map(g => `<option value="${g}">${g}</option>`).join("");
+    }
+
     renderFilteredRows();
   } catch (err) {
     console.error("Batch styles error:", err);
@@ -516,6 +525,20 @@ function sortItemsByLocationColorSize(items) {
   });
 }
 
+// Gender is shown for Allbirds (Part 1) rows only: "Men" / "Women", or "" when not set (and always for Part 2).
+const _GENDER_LABELS = { MEN: "Men", WOMEN: "Women" };
+
+function itemGenderLabel(item) {
+  if (!item || item.warehouse_part !== "PART_1") return "";
+  return _GENDER_LABELS[String(item.gender || "").toUpperCase()] || "";
+}
+
+// "Men" / "Women" keeps only Allbirds rows with that gender; "ALL" keeps everything.
+function filterItemsByGender(items, selected) {
+  if (!selected || selected === "ALL") return items;
+  return items.filter(i => itemGenderLabel(i) === selected);
+}
+
 function getActiveFilteredItems() {
   if (!batchData || !batchData.items) return [];
   const sStyle = document.getElementById("filterStyleSelect");
@@ -530,6 +553,8 @@ function getActiveFilteredItems() {
   if (selectedStyle !== "ALL") items = items.filter(i => i.style.toUpperCase() === selectedStyle.toUpperCase());
   if (selectedColor !== "ALL") items = items.filter(i => i.color === selectedColor);
   if (selectedSize !== "ALL") items = items.filter(i => i.size === selectedSize);
+  const sGender = document.getElementById("filterGenderSelect");
+  items = filterItemsByGender(items, sGender ? sGender.value : "ALL");
   return sortItemsByLocationColorSize(items);
 }
 
@@ -577,7 +602,7 @@ function renderFilteredRows() {
         </td>
 
         <td class="py-2.5 px-3 text-center font-mono font-bold text-xs text-[#0f172a]">
-          ${escapeHtml(item.size || "OS")}
+          ${escapeHtml(item.size || "OS")}${itemGenderLabel(item) ? ` <span class="ml-1 inline-block px-1.5 py-0.5 rounded text-[10px] font-sans font-bold bg-[#eef2f7] text-[#334155] border border-[#cbd5e1]">${itemGenderLabel(item)}</span>` : ""}
         </td>
 
         <td class="py-2.5 px-3 text-center font-mono text-xs text-[#475569]">
@@ -650,6 +675,7 @@ function renderFilteredRows() {
               <div class="text-right">
                 <span class="text-[10px] uppercase font-bold text-[#64748b] block">Size</span>
                 <span class="font-mono font-black text-sm text-[#173456] block mt-0.5">${escapeHtml(item.size || 'OS')}</span>
+                ${itemGenderLabel(item) ? `<span class="text-[10px] font-bold text-[#334155] block">${itemGenderLabel(item)}</span>` : ""}
               </div>
             </div>
 
@@ -696,7 +722,7 @@ function triggerPrintPickSheet() {
   const grouped = new Map();
   rawItems.forEach(item => {
     const locKey = (item.location || `${item.line || ''}-${item.row_pos || ''}-${item.section || ''}-${item.level || ''}`).trim();
-    const key = `${item.style}|${locKey}|${item.color || 'STANDARD'}|${item.size || 'OS'}`.toUpperCase();
+    const key = `${item.style}|${locKey}|${item.color || 'STANDARD'}|${item.size || 'OS'}|${itemGenderLabel(item)}`.toUpperCase();
 
     if (!grouped.has(key)) {
       grouped.set(key, {
@@ -708,6 +734,7 @@ function triggerPrintPickSheet() {
         level: item.level,
         color: item.color || 'STANDARD',
         size: item.size || 'OS',
+        gender: item.gender,
         warehouse_part: item.warehouse_part,
         brand: item.brand,
         total_quantity: 0,
@@ -743,6 +770,7 @@ function triggerPrintPickSheet() {
       level: g.level,
       color: g.color,
       size: g.size,
+      gender: g.gender,
       warehouse_part: g.warehouse_part,
       brand: g.brand,
       quantity: g.total_quantity,
@@ -778,6 +806,9 @@ function triggerPrintPickSheet() {
       </td>
       <td class="p-2 border-r border-black text-center font-bold font-mono text-sm">
         ${escapeHtml(item.size || 'OS')}
+      </td>
+      <td class="p-2 border-r border-black text-center font-bold text-sm">
+        ${itemGenderLabel(item)}
       </td>
       <td class="p-2 border-r border-black text-center font-mono text-xs">
         ${escapeHtml(item.box_details || '-')}

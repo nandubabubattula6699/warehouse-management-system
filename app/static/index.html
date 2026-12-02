@@ -273,6 +273,9 @@
             <select id="filterSizeSelect" class="bg-white border border-[#b8c9d9] rounded-md px-2.5 py-1 text-xs text-[#173456] focus:outline-none focus:border-[#0070ba]">
               <option value="ALL">All Sizes</option>
             </select>
+            <select id="filterGenderSelect" title="Allbirds rows only" class="bg-white border border-[#b8c9d9] rounded-md px-2.5 py-1 text-xs text-[#173456] focus:outline-none focus:border-[#0070ba]">
+              <option value="ALL">All Genders</option>
+            </select>
             <span id="filteredRowCount" class="text-[#64748b] ml-auto font-mono text-[11px]"></span>
           </div>
         </div>
@@ -411,6 +414,7 @@
           <th class="p-2 border-r border-black font-bold">Warehouse Location (Line/Row &bull; Sec &bull; Lvl)</th>
           <th class="p-2 border-r border-black">Color</th>
           <th class="p-2 border-r border-black text-center font-bold">Size</th>
+          <th class="p-2 border-r border-black text-center font-bold">Men / Women</th>
           <th class="p-2 border-r border-black text-center">Box Details</th>
           <th class="p-2 border-r border-black text-center font-bold">Stock Qty</th>
           <th class="p-2 border-black text-center font-bold w-24">Picked Qty</th>
@@ -1223,7 +1227,7 @@
   <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col space-y-2 pointer-events-none"></div>
 
   <script src="/static/inbound_client.js?v=36.0"></script>
-  <script src="/static/app.js?v=36.0"></script>
+  <script src="/static/app.js?v=36.1"></script>
   <script src="/static/auth_client.js?v=36.0"></script>
 </body>
 </html>
