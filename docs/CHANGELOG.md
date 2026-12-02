@@ -1,5 +1,29 @@
 # Changelog
 
+## Allbirds gender (branch `feature/allbirds-gender`, not deployed)
+
+- Migration `0004a` (after `0004`; the receiving migrations `0005`-`0008` join it later through a merge migration): new
+  empty, nullable `inventory_items.gender`. DB checks: only `MEN` / `WOMEN` (or empty), and only on Allbirds (Part 1)
+  rows. Changes no row. Downgrade refuses while any row has a gender.
+- Stored `MEN` / `WOMEN`, shown "Men" / "Women". Typed values Men / Women / M / W (any case) are accepted; anything else
+  is refused (400), never guessed (`app/gender.py`).
+- Manage, edit a row: Allbirds rows have a Men / Women select. A change is part of the recorded `ROW_EDIT`
+  ("...; gender empty -> Women"). Leaving the field out of the request keeps the gender. Gender on a Part 2 row (or moving a
+  row with a gender to Part 2) is refused.
+- Manage, sheet grid and CSV upload: optional Gender column (CSV header `GENDER`, `MEN_WOMEN` or `MEN/WOMEN`). New
+  Allbirds rows get it; an existing row with no gender gets it, noted in that row's movement ("; gender set to Women"); a
+  row that already has the OTHER gender is never overwritten: the whole sheet is refused, naming the row. Gender on a
+  Part 2 line refuses the sheet.
+- Exports: `GENDER` column (Men / Women / empty) after `BOX #`; the audit export has it before `ACTIVE`. Older columns
+  keep their positions.
+- `/admin/gender` (ADMIN only): upload the recount gender map (`row_id, style, size, line, section, level, men_women`),
+  preview (changes nothing), apply exactly that preview. Each line is checked against the row with that id: it must
+  exist, be active, be Allbirds and still have the same style, size and line / section / level. Mismatches, and rows
+  that already have the other gender, are listed and skipped. Lines with an empty `men_women` are left alone. Apply runs in
+  one transaction under a lock, refuses a stale preview (409), and gives each row a recorded 0-pc `GENDER_SET`
+  movement with the admin's name ("Gender set to Men (gender map <file> sha256:<hash>)"). API:
+  `POST /api/gender-import/preview`, `POST /api/gender-import/apply`.
+
 ## Part 2 locations, step B (branch `feature/part2-locations`, not deployed)
 
 - Migration `0004`: new table `locations` (Part 2 location master) and an empty, nullable `inventory_items.location_id`.

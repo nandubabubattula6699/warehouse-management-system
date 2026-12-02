@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Alexander Warehouse OS - Allbirds Gender</title>
+  <link rel="shortcut icon" href="/favicon.ico?v=36.0">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=36.0">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=36.0">
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <header class="bg-slate-900 border-b border-slate-800 px-4 lg:px-8 py-3.5 flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h1 class="text-lg font-black tracking-wider uppercase text-white">Allbirds Gender</h1>
+      <p class="text-xs text-slate-400">Admin only. Upload the recount gender map, check the preview, then apply. Only the row with each row id is changed; nothing is guessed.</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <a href="/manage" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl text-xs font-semibold">Manage</a>
+      <a href="/" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl text-xs font-semibold">Dashboard</a>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 lg:px-8 py-6 space-y-6">
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+      <h2 class="text-sm font-bold uppercase text-slate-300">1. Choose the gender map (.csv)</h2>
+      <p class="text-xs text-slate-400">Columns: row_id, style, size, line, section, level, men_women. Choosing a file saves nothing.
+        Each line is checked against its row: it must exist, be active, be Allbirds, and still have the same style, size and location.
+        Lines with an empty men_women are left alone.</p>
+      <div class="flex flex-wrap items-center gap-3">
+        <input id="fileInput" type="file" accept=".csv" class="text-xs text-slate-300">
+        <button id="previewBtn" type="button" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-4 py-2 rounded-lg text-xs disabled:opacity-40" disabled>Preview (changes nothing)</button>
+      </div>
+    </section>
+
+    <section id="previewSection" class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4" hidden>
+      <h2 class="text-sm font-bold uppercase text-slate-300">2. Preview</h2>
+      <div id="counts" class="grid grid-cols-2 md:grid-cols-6 gap-3 text-center"></div>
+      <div id="problems" class="space-y-3 text-xs"></div>
+      <div id="sample" class="text-xs text-slate-400"></div>
+      <div class="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800">
+        <button id="applyBtn" type="button" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-4 py-2 rounded-lg text-xs disabled:opacity-40" disabled>3. Apply exactly this preview</button>
+        <span id="applyHint" class="text-xs text-slate-400"></span>
+      </div>
+    </section>
+
+    <div id="toast" class="fixed bottom-4 right-4 max-w-md px-4 py-3 rounded-xl text-sm font-semibold shadow-xl" hidden></div>
+  </main>
+
+  <script src="/static/gender.js?v=36.1"></script>
+</body>
+</html>

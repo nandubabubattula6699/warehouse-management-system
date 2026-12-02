@@ -18,6 +18,7 @@ class ItemBase(BaseModel):
     location: str
     pcs_per_box: Optional[int] = None
     quantity: int = 0
+    gender: Optional[str] = None  # Allbirds only: MEN / WOMEN (input also Men, Women, M, W); empty for Part 2
 
 class ItemCreate(ItemBase):
     pass
@@ -33,6 +34,7 @@ class ItemUpdatePayload(BaseModel):
     box_num: Optional[str] = None
     pcs_per_box: Optional[int] = None
     quantity: int = 0
+    gender: Optional[str] = None  # left out = unchanged; "" = clear; Men / Women (Allbirds only)
     staff_name: Optional[str] = "Nandu"
 
 class ItemResponse(ItemBase):
@@ -79,6 +81,7 @@ class SheetRowItem(BaseModel):
     box_num: Optional[str] = None      # Cartons / Box #
     pcs_per_box: Optional[int] = None  # Pcs per Carton
     quantity: int = 0                  # Total Pieces
+    gender: Optional[str] = None       # Allbirds only: Men / Women (or empty)
 
 class SheetSubmitPayload(BaseModel):
     rows: List[SheetRowItem]
@@ -191,6 +194,12 @@ class InboundApprovePayload(BaseModel):
 class InboundRejectPayload(BaseModel):
     rejected_by: Optional[str] = "Nandu (Admin)"
     reason: str
+
+class GenderImportPayload(BaseModel):
+    """Recount gender map (.csv) as base64. plan_hash is required to apply: it must match the preview."""
+    filename: str
+    data_base64: str
+    plan_hash: Optional[str] = None
 
 class LocationImportPayload(BaseModel):
     """Row-size workbook (.xlsx) as base64. plan_hash is required to apply: it must match the preview."""

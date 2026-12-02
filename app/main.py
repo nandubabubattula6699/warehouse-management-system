@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, or_, distinct
 
 from app.database import get_db, require_current_schema, SessionLocal
+from app.gender import gender_label, parse_gender, require_part1
 from app.models import InventoryItem, StockMovement, WarehouseUser, InboundShipment, InboundShipmentItem
 from app.llm_parser import parse_inbound_documents, DocumentParserError
 from app.auth import (
@@ -30,7 +31,7 @@ from app.schemas import (
     ReceivingPayload,
     InboundShipmentCreate,
     InboundShipmentResponse, InboundParseRequest, InboundApprovePayload, InboundRejectPayload,
-    LocationImportPayload, EmptyRowsApplyPayload, LinkApplyPayload, UnlinkApplyPayload,
+    LocationImportPayload, EmptyRowsApplyPayload, LinkApplyPayload, UnlinkApplyPayload, GenderImportPayload,
 )
 
 # Route-level access rules (server-side; the frontend's hidden buttons are not security).
@@ -446,6 +447,8 @@ def create_item(payload: ItemCreate, db: Session = Depends(get_db)):
         "level": info["level"],
         "box_num": info["box_num"],
     })
+    data["gender"] = parse_gender(data.get("gender"))
+    require_part1(data["warehouse_part"], data["gender"])
     data["location_id"] = part2_location_id(db, info)
     new_item = InventoryItem(**data)
     db.add(new_item)
@@ -564,6 +567,53 @@ def apply_location_import(payload: LocationImportPayload, db: Session = Depends(
     except LookupError as e:
         db.rollback()
         raise HTTPException(status_code=409, detail=str(e))
+    db.commit()
+    return {"status": "ok", **result, "source": source}
+
+
+# ----------------------------------------------------------------------------- Allbirds gender (recount map)
+GENDER_MAP_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _read_gender_map(payload: GenderImportPayload):
+    import base64
+    import hashlib
+    from app.gender import read_map
+    try:
+        data = base64.b64decode(payload.data_base64.split(",")[-1], validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="The file could not be read (bad upload). Nothing was changed.")
+    if not data or len(data) > GENDER_MAP_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="The file is empty or larger than 2 MB. Nothing was changed.")
+    source = f"gender map {payload.filename.strip()[:120]} sha256:{hashlib.sha256(data).hexdigest()[:12]}"
+    return read_map(data), source
+
+
+@app.post("/api/gender-import/preview", dependencies=ADMIN_ONLY)
+def preview_gender_import(payload: GenderImportPayload, db: Session = Depends(get_db)):
+    """READ ONLY: which Allbirds rows this map would set to Men / Women, and every line that is skipped (and why)."""
+    from app.gender import plan_gender_import
+    map_rows, source = _read_gender_map(payload)
+    plan = plan_gender_import(db, map_rows)
+    db.rollback()
+    plan["sample"] = plan.pop("_rows")[:40]
+    plan["source"] = source
+    return plan
+
+
+@app.post("/api/gender-import/apply")
+def apply_gender_import(payload: GenderImportPayload, db: Session = Depends(get_db),
+                        user: WarehouseUser = Depends(require_admin)):
+    """Set exactly the previewed rows in one transaction, each with a recorded 0-pc GENDER_SET movement."""
+    from app.gender import apply_gender_import as apply_map
+    if not payload.plan_hash:
+        raise HTTPException(status_code=400, detail="Preview first: the apply needs the preview's plan. Nothing was changed.")
+    map_rows, source = _read_gender_map(payload)
+    try:
+        result = apply_map(db, map_rows, payload.plan_hash, _actor_name(user), source)
+    except HTTPException:
+        db.rollback()
+        raise
     db.commit()
     return {"status": "ok", **result, "source": source}
 
@@ -854,6 +904,8 @@ def submit_manager_sheet(payload: SheetSubmitPayload, db: Session = Depends(get_
             box_num = loc_meta["box_num"]
             pcs_per_box = raw.pcs_per_box if (raw.pcs_per_box and raw.pcs_per_box > 0) else None
             qty = int(raw.quantity or 0)
+            gender = parse_gender(raw.gender, where=f"Row #{idx} ({style}): ")
+            require_part1(loc_meta["warehouse_part"], gender, where=f"Row #{idx} ({style}): ")
 
             # Track carton count if box_num is numeric
             if box_num and box_num.isdigit():
@@ -921,6 +973,12 @@ def submit_manager_sheet(payload: SheetSubmitPayload, db: Session = Depends(get_
                         status_code=400,
                         detail=f"Row #{idx}: Style '{style}' ({color}, Size {size}) at {loc_str} was not found in inventory."
                     )
+                if gender and target.gender and target.gender != gender:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(f"Row #{idx}: '{style}' at {target.location} is {gender_label(target.gender)}, "
+                                f"the sheet says {gender_label(gender)}. Sheet not saved."),
+                    )
                 if target.quantity < qty:
                     raise HTTPException(
                         status_code=400,
@@ -943,6 +1001,17 @@ def submit_manager_sheet(payload: SheetSubmitPayload, db: Session = Depends(get_
             # Action is IN or SET: stock goes to this spot, so it must be an active location (Part 2, D3)
             spot_id = part2_location_id(db, loc_meta, label=f"Row #{idx} ({style}): ")
             if exact_match:
+                gender_note = ""
+                if gender and exact_match.gender != gender:
+                    if exact_match.gender:  # never overwritten by a sheet: a conflict goes to a person
+                        raise HTTPException(
+                            status_code=400,
+                            detail=(f"Row #{idx}: '{style}' at {exact_match.location} is "
+                                    f"{gender_label(exact_match.gender)}, the sheet says {gender_label(gender)}. "
+                                    f"Change it on the row itself if the sheet is right. Sheet not saved."),
+                        )
+                    exact_match.gender = gender
+                    gender_note = f"; gender set to {gender_label(gender)}"
                 exact_match.location_id = spot_id
                 if action == "IN":
                     delta = qty
@@ -973,7 +1042,7 @@ def submit_manager_sheet(payload: SheetSubmitPayload, db: Session = Depends(get_
                     change_amount=delta,
                     quantity_after=exact_match.quantity,
                     movement_type="SHEET_IN" if action == "IN" else "SHEET_SET",
-                    reason=f"{note} ({'Added to existing bin' if action == 'IN' else 'Updated exact count'})",
+                    reason=f"{note} ({'Added to existing bin' if action == 'IN' else 'Updated exact count'}){gender_note}",
                     staff_name=staff,
                 ))
             else:
@@ -995,6 +1064,7 @@ def submit_manager_sheet(payload: SheetSubmitPayload, db: Session = Depends(get_
                     pcs_per_box=pcs_per_box,
                     quantity=qty,
                     location_id=spot_id,
+                    gender=gender,
                 )
                 new_item.movements.append(StockMovement(
                     style=new_item.style,
@@ -1107,6 +1177,8 @@ def update_item_full(
     delta = payload.quantity - item.quantity
     old_loc = item.location
     old_style = item.style
+    old_gender = item.gender
+    new_gender = parse_gender(payload.gender) if "gender" in payload.model_fields_set else item.gender
 
     item.style = payload.style.strip().upper()
     item.color = (payload.color or "STANDARD").strip().upper()
@@ -1125,6 +1197,11 @@ def update_item_full(
     item.location_code = loc_meta["location_code"]
     item.location = loc_meta["location"]
     item.location_id = part2_location_id(db, loc_meta)
+    require_part1(item.warehouse_part, new_gender)
+    item.gender = new_gender
+    reason = f"Edited row ({old_style} @ {old_loc} -> {item.style} @ {item.location})"
+    if new_gender != old_gender:
+        reason += f"; gender {gender_label(old_gender) or 'empty'} -> {gender_label(new_gender) or 'empty'}"
 
     db.add(StockMovement(
         item_id=item.id,
@@ -1132,7 +1209,7 @@ def update_item_full(
         change_amount=delta,
         quantity_after=item.quantity,
         movement_type="ROW_EDIT",
-        reason=f"Edited row ({old_style} @ {old_loc} -> {item.style} @ {item.location})",
+        reason=reason[:255],
         staff_name=_actor_name(user),
     ))
     db.commit()
@@ -1190,13 +1267,14 @@ def export_inventory_csv(
     out = io.StringIO()
     writer = csv.writer(out)
     header = ["SKU", "COLOR", "ROW", "LINE", "SECTION", "LEVEL", "SIZE", "PCS/BOX", "QTY", "BOX #"]
+    header.append("GENDER")  # last (before ACTIVE), so older column positions stay the same
     writer.writerow(header + (["ACTIVE"] if include_inactive else []))
     for i in items:
         row = [
             i.style, i.color or "", i.row_pos or "", i.line or "",
             i.section or "", i.level or "", i.size or "",
             i.pcs_per_box if i.pcs_per_box is not None else "",
-            i.quantity, i.box_num or ""
+            i.quantity, i.box_num or "", gender_label(i.gender)
         ]
         writer.writerow(row + (["YES" if i.is_active else "NO"] if include_inactive else []))
     out.seek(0)
@@ -2489,6 +2567,15 @@ if os.path.exists(static_dir):
         if user.role != "ADMIN":
             return RedirectResponse(url="/", status_code=302)
         return FileResponse(os.path.join(static_dir, "locations.html"))
+
+    @app.get("/admin/gender")
+    def serve_gender_import_page(request: Request, db: Session = Depends(get_db)):
+        user = get_optional_user(request, db)
+        if not user:
+            return RedirectResponse(url="/login", status_code=302)
+        if user.role != "ADMIN":
+            return RedirectResponse(url="/", status_code=302)
+        return FileResponse(os.path.join(static_dir, "gender.html"))
 
     @app.get("/manage")
     def serve_manage_page(request: Request, db: Session = Depends(get_db)):

@@ -22,7 +22,7 @@ from tests.conftest import ROOT, TEST_DB_URL, _ensure_database_exists
 MIGR_DB_URL = urlunsplit(urlsplit(TEST_DB_URL)._replace(path="/warehouse_migrations_test"))
 assert urlsplit(MIGR_DB_URL).path.endswith("_test")  # same local *_test safety rule as conftest
 
-HEAD = "0004"
+HEAD = "0004a"
 
 
 def test_models_match_migrated_schema():
@@ -347,4 +347,41 @@ def test_0004_downgrade_refuses_while_rows_are_linked(migr_engine):
         conn.execute(text("UPDATE inventory_items SET location_id = (SELECT id FROM locations)"))
     r = _alembic("downgrade", "0003", ok=False)
     assert r.returncode != 0 and "Downgrade 0004 refused" in r.stderr
+    assert _alembic("current").stdout.split()[0] == "0004"
+
+
+def test_0004a_adds_gender_without_changing_any_row(migr_engine):
+    _alembic("upgrade", "0004")
+    with migr_engine.begin() as conn:
+        _insert_line_cartons(conn)
+        _insert_p2(conn, "VDBP-039", 24)
+        cols = ("id, style, brand, warehouse_part, placement_type, color, size, line, section, level, row_pos, box_num, "
+                "location_code, location, location_id, pcs_per_box, quantity, is_active, created_at, updated_at")
+        before = conn.execute(text(f"SELECT {cols} FROM inventory_items ORDER BY id")).fetchall()
+        moves = conn.execute(text("SELECT count(*) FROM stock_movements")).scalar()
+    line_before = _line_snapshot(migr_engine)
+
+    _alembic("upgrade", "0004a")
+    with migr_engine.connect() as conn:
+        assert conn.execute(text(f"SELECT {cols} FROM inventory_items ORDER BY id")).fetchall() == before
+        assert conn.execute(text("SELECT count(*) FROM inventory_items WHERE gender IS NOT NULL")).scalar() == 0
+        assert conn.execute(text("SELECT count(*) FROM stock_movements")).scalar() == moves
+    assert _line_snapshot(migr_engine) == line_before
+
+    # Only MEN / WOMEN, and only on Allbirds rows.
+    for sql in ("UPDATE inventory_items SET gender = 'Men' WHERE warehouse_part = 'PART_1'",
+                "UPDATE inventory_items SET gender = 'MEN' WHERE warehouse_part = 'PART_2'"):
+        with pytest.raises(Exception, match="ck_inventory_items_gender"):
+            with migr_engine.begin() as conn:
+                conn.execute(text(sql))
+    with migr_engine.begin() as conn:
+        conn.execute(text("UPDATE inventory_items SET gender = 'WOMEN' WHERE id = (SELECT min(id) FROM inventory_items)"))
+
+    r = _alembic("downgrade", "0004", ok=False)
+    assert r.returncode != 0 and "Downgrade 0004a refused" in r.stderr
     assert f"{HEAD} (head)" in _alembic("current").stdout
+    with migr_engine.begin() as conn:
+        conn.execute(text("UPDATE inventory_items SET gender = NULL"))
+    _alembic("downgrade", "0004")
+    assert "gender" not in {c["name"] for c in inspect(migr_engine).get_columns("inventory_items")}
+    assert _line_snapshot(migr_engine) == line_before
