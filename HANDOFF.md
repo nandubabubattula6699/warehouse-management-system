@@ -1,6 +1,6 @@
-# Handoff: WMS restructure (state on 2026-11-30)
+# Handoff: WMS restructure (state on 2026-12-01)
 
-**Deployed to production:** 1a (2026-11-21), 1b-a and 1b-b (2026-11-26), **Part 2 locations** (PR #3, `main` = `3ab3c0b`, reported 2026-11-30). Production is at migration **0004** (head). Part 2 has **1,377 locations**, all active Part 2 stock is linked to them (1,635 rows / **54,858 pcs**), and `PART2_LOCATIONS_ENFORCED=1` refuses Part 2 writes to spots that are not active locations. Allbirds: 8,609 rows / 209,191 pcs, unchanged. **Next steps: section 4.**
+**Deployed to production:** 1a (2026-11-21), 1b-a and 1b-b (2026-11-26), **Part 2 locations** (PR #3, `main` = `3ab3c0b`, reported 2026-11-30). Production is at migration **0004** (head). Part 2 has **1,377 locations**, all active Part 2 stock is linked to them (1,635 rows / **54,858 pcs**), and `PART2_LOCATIONS_ENFORCED=1` refuses Part 2 writes to spots that are not active locations. **Allbirds: recounted on 2026-12-01 (Part 1 recount 11/2026, below): 10,239 active rows / 226,573 pcs.** **Next steps: section 4.**
 
 ## 1. Phase status
 
@@ -12,6 +12,41 @@
 | 1b-b: migration 0003 (one active Part 2 row per slot) | `phase-1b-b` (from `main` `d9f1811` + 0003) | yes | yes: 69 main-app (0 skipped) + 9 picking-service tests, ruff clean | yes | **DEPLOYED 2026-11-26** (`main` = `330eb06`, PR #2) |
 | Part 2 locations: migration 0004, row-size import, Zebra labels + `/loc` lookup, D0 cleanup, D2 links, D3 enforcement, unlink | `feature/part2-locations` (merged via PR #3) | yes | yes: 162 main-app + 9 picking-service tests, ruff clean; staging run | yes | **DEPLOYED** (`main` = `3ab3c0b`, reported 2026-11-30) |
 | (old) 1b in one step | `phase-1b-foundation` | superseded by 1b-a + 1b-b | | yes | do not deploy |
+
+**Part 1 (Allbirds) recount 11/2026, applied in production on 2026-12-01 (owner's explicit OK, "the simple way").**
+- **Input:** `C:\WMS-backups\Part1_ALL_IN_ONE.csv`. Only `update_now = YES`: 3,298 lines / **56,593 pcs** / **472 locations**
+  (each fully recounted). The 22 `update_now = NO` locations (248 lines) were not touched.
+- **Backup first:** `C:\WMS-backups\wms_prod_before_part1_recount_2026-12-01.dump` (759,776 bytes, 23:33), verified by a
+  full test restore with identical counts (schema 0004, Allbirds 8,609 / 209,190, Part 2 1,635 / 54,858 + 246 deactivated,
+  7,746 movements).
+  - **Restore note:** Railway's Postgres adds a hidden `pg_attver` column option (24 columns in this dump). A plain
+    `pg_restore` into standard PostgreSQL fails on it ("unrecognized parameter pg_attver"). Onto Railway's own Postgres a
+    direct `pg_restore` should work. Onto standard PostgreSQL: `pg_restore -f dump.sql <file>`, remove the lines containing
+    `SET (pg_attver=`, then `psql -v ON_ERROR_STOP=1 -f dump.sql` (that is how the test restore passed).
+  - A dump taken by mistake from **staging** the same night (the first proxy was opened in staging) is kept as
+    `C:\WMS-backups\wms_STAGING_2026-12-01.dump`. It is not a production backup.
+- **What was done (one transaction, all checks passed before COMMIT):**
+  1. Every active Allbirds row at the 472 locations (1,668 rows / 39,210 pcs) was SET to 0, then deactivated.
+  2. Every YES line was added as a new row exactly as written: style, size, qty = `pcs_total`, `box_num` = `boxes`
+     (the number of boxes), color STANDARD, pcs/box = pcs / boxes when it divides evenly.
+  3. Movements: 4,966 `SHEET_SET` + 1,668 `DEACTIVATE`, reason **"Recount 11/2026"**, staff **"Nandu (Admin)"**. Nothing was
+     deleted. Part 2, the NO locations and every Allbirds location not in the file are unchanged (checked row by row).
+- **Result (checked by a fresh export, `C:\WMS-backups\export_after_part1_recount_2026-12-01.csv`):** Allbirds
+  **209,190 -> 226,573 pcs (+17,383)**, 10,239 active rows (+ 1,668 deactivated); at the 472 locations exactly the file
+  (3,298 rows / 56,593 pcs). Part 2 unchanged: 1,635 rows / 54,858 pcs.
+- **Overridden by the recount:** the only movement at those locations since 2026-11-17, #7749 (2026-11-30, QUICK_SUB -1,
+  A11079 size 8 at Line 2 / Sec 1 / Lvl 1). That location also held the A11079 row deleted without trace (id 549); the
+  recount now states what is there.
+- **Files for later:**
+  - `C:\WMS-backups\part1_recount_gender_map_2026-12-01.csv`: each new row id + style + size + location + men_women
+    from the file (887 Women, 779 Men, 1,632 empty). The schema was not changed.
+  - `C:\WMS-backups\part1_recount_new_style_codes_2026-12-01.csv`: the **87 style codes** Alexander did not know before
+    (2,176 pcs), for a later Rename All. 19 TB / TR / WR codes look like typos (e.g. `TR3MJBKW`, `TR3MJB`, `TR3WKW`,
+    `TR3MWWHE`, `TB1WST`). One line has size `1` (TR3MWHE, Line 12 / Sec 14 / Lvl 1, 10 pcs), loaded as written.
+  - `part1_recount_preview_2026-12-01.csv` / `part1_recount_locations_2026-12-01.csv` belong to the first (not applied)
+    row-matching method; the applied method is the one above.
+- **Allbirds data that was known odd before** (now deactivated at the 472 locations, still present elsewhere): sizes like
+  `11M`, `8.5W`, `5 / 5.5 / 6`, and colored rows (BLIZZARD, SHADOW BLUE, ...).
 
 **Part 2 locations deploy (PR #3, merge commit `3ab3c0b`; reported 2026-11-30).** Details: `docs/DEPLOY_PART2_LOCATIONS.md`.
 - **Locations:** the owner's final row-size workbook `C:\WMS-backups\part2_row_sizes_2026-11-26.xlsx` (every line OK; file
@@ -290,6 +325,16 @@
 2. **1b-a via staging:** done 2026-11-26 (production at 0002).
 3. **1b-b (0003):** done 2026-11-26.
 4. **Part 2 locations (0004):** done (PR #3, reported 2026-11-30).
+
+**Next steps after the Part 1 recount (2026-12-01):**
+1. **Close the access window now:** remove the TCP proxy on production Postgres (`metro.proxy.rlwy.net:14015`), regenerate
+   the production DB password, redeploy the main app and check it, then delete the `PRODUCTION_DATABASE_URL` line from
+   `.env`. Also remove the staging proxy (`viaduct.proxy.rlwy.net:58853`) if it is still open.
+2. **Gender field for Allbirds:** a migration adds the column; fill it exactly from
+   `part1_recount_gender_map_2026-12-01.csv` (by row id; empty stays empty).
+3. **Fix the odd style codes** (87 new codes, 19 suspicious) with Rename All, from
+   `part1_recount_new_style_codes_2026-12-01.csv`; and the size `1` line.
+4. **The 22 `update_now = NO` locations** (248 lines in the file): decide and count them; they were not touched.
 
 **Next steps, in this order:**
 1. **Staging back to `main`**, then delete the merged branches on GitHub (`feature/part2-locations`; also the merged
