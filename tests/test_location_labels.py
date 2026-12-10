@@ -31,14 +31,14 @@ def _pages(pdf: bytes) -> int:
 def test_settings_default_and_override(monkeypatch):
     for var in ("LOCATION_LABEL_SIZE", "LOCATION_LABEL_QR", "LOCATION_LABEL_BASE_URL"):
         monkeypatch.delenv(var, raising=False)
-    assert label_settings() == (4.0, 6.0, "{base}/loc/{code}", "https://alexander-warehouse.up.railway.app")
+    assert label_settings() == (4.0, 6.0, "{code}", "https://alexander-warehouse.up.railway.app")
     monkeypatch.setenv("LOCATION_LABEL_SIZE", "3x2")
-    monkeypatch.setenv("LOCATION_LABEL_QR", "{code}")
+    monkeypatch.setenv("LOCATION_LABEL_QR", "{base}/loc/{code}")
     monkeypatch.setenv("LOCATION_LABEL_BASE_URL", "https://wms.example.com/")
-    assert label_settings() == (3.0, 2.0, "{code}", "https://wms.example.com")
+    assert label_settings() == (3.0, 2.0, "{base}/loc/{code}", "https://wms.example.com")
     monkeypatch.setenv("LOCATION_LABEL_SIZE", "nonsense")
     monkeypatch.setenv("LOCATION_LABEL_QR", "no placeholder")
-    assert label_settings()[:3] == (4.0, 6.0, "{base}/loc/{code}")
+    assert label_settings()[:3] == (4.0, 6.0, "{code}")
 
 
 def test_qr_content_and_scan_normalizing():
