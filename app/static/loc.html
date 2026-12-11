@@ -20,6 +20,7 @@
       <input id="scanInput" type="text" placeholder="Scan the location label or type a code, e.g. R3-S5-L2"
              class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-3 text-base font-mono uppercase text-white" autofocus>
       <button type="submit" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-4 rounded-xl text-sm">Look up</button>
+      <button type="button" id="cameraBtn" class="bg-sky-600 hover:bg-sky-500 text-white font-black px-4 rounded-xl text-sm">Scan</button>
     </form>
 
     <section id="result" class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3" hidden>
@@ -43,6 +44,7 @@
     <div id="message" class="text-sm text-red-300" hidden></div>
   </main>
 
-  <script src="/static/loc.js?v=36.0"></script>
+  <script src="/static/scanner.js?v=1"></script>
+  <script src="/static/loc.js?v=36.1"></script>
 </body>
 </html>

@@ -1,0 +1,2 @@
+# Third-party files are stored byte-for-byte (their SHA-256 is checked by tests/test_scanner_vendor.py).
+app/static/vendor/** -text

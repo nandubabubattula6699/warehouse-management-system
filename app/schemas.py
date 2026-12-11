@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional, List
+from typing import Any, Optional, List
 from pydantic import BaseModel, ConfigDict, Field
 
 class ItemBase(BaseModel):
@@ -220,3 +220,30 @@ class UnlinkApplyPayload(BaseModel):
     plan_hash: str
     run: Optional[str] = None
     code: Optional[str] = None
+
+class StockScanLine(BaseModel):
+    """A typed stock line (Map, or a found line in Count). Numbers are checked in app/stock_scan.py (never guessed)."""
+    style: Optional[str] = None
+    color: Optional[str] = None
+    size: Optional[str] = None
+    pcs_per_box: Any = None
+    quantity: Any = None
+
+class StockScanCounted(BaseModel):
+    item_id: Any = None
+    counted: Any = None
+
+class StockScanMapPayload(BaseModel):
+    """Map location: preview without plan_hash; apply with the preview's plan_hash."""
+    code: str = Field(..., max_length=200)
+    lines: List[StockScanLine] = []
+    note: Optional[str] = Field(None, max_length=150)
+    plan_hash: Optional[str] = None
+
+class StockScanCountPayload(BaseModel):
+    """Count location: a count for every active row at the spot, plus found lines not on record."""
+    code: str = Field(..., max_length=200)
+    counts: List[StockScanCounted] = []
+    found: List[StockScanLine] = []
+    note: Optional[str] = Field(None, max_length=150)
+    plan_hash: Optional[str] = None

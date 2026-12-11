@@ -1,4 +1,4 @@
-// Location lookup: /loc/<code> (from a label QR) or a scanner gun / typed code. Read only.
+// Location lookup: /loc/<code> (from a label QR), the Scan button (camera), or a scanner gun / typed code. Read only.
 // Accepts a plain code or a link ending with the code. All values are shown with textContent.
 
 function codeFrom(raw) {
@@ -60,6 +60,15 @@ document.getElementById("scanForm").addEventListener("submit", (ev) => {
   lookup(input.value);
   input.value = "";
   input.focus();
+});
+
+// Camera: the shared scanner (scanner.js) reads a location label (plain code or old link QR) and opens it here.
+document.getElementById("cameraBtn").addEventListener("click", () => {
+  window.Scanner.open({
+    title: "Scan the location label",
+    accept: window.Scanner.acceptLocation,
+    onResult: code => lookup(code),
+  });
 });
 
 const fromPath = window.location.pathname.replace(/^\/loc\/?/, "");

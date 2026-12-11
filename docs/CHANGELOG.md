@@ -1,5 +1,25 @@
 # Changelog
 
+## Camera scanner, Map location and Count location (branch `feature/scanner-wasm`, not deployed)
+
+- Shared camera scanner `app/static/scanner.js` (zxing-wasm 3.1.8, reader b from `/scan-test`): back camera, centre
+  scan box, continuous autofocus where allowed, beep + vibrate; QR, Code 128, UPC-A, EAN-13, Code 39, GS1-128. A read
+  counts only when the same text is decoded twice within 1 s. "Type it" box in the overlay for phones without a camera.
+  The library is served by the app from `app/static/vendor/zxing-wasm-3.1.8/` (no CDN); tests check its SHA-256
+  against the npm release. `.gitattributes` keeps those files byte-for-byte. `.wasm` is served as `application/wasm`.
+- `/loc`: new Scan button (camera) that reads a location label (plain code or the old link QR) and opens it.
+- `/stock-scan` (ADMIN or MANAGER; dashboard button "Map / Count"), Part 2 storage spots only, no database change:
+  - Map location: scan the spot, add stock lines. The same style/color/size/pcs-per-box already active there gets the
+    pieces (STOCK_IN); otherwise a new row linked to the spot (NEW_ENTRY). Allbirds styles are refused; a different
+    pack size of an item already there is flagged for a person to fix, never guessed.
+  - Count location: blind count of every active row (no quantities shown until the preview) plus found lines. Preview
+    shows before → counted → difference and flags lines where pieces go down. Apply: SET_EXACT per changed row, rows
+    counted 0 set to 0 and deactivated (history kept), found lines NEW_ENTRY; unchanged rows get no movement.
+    A MANAGER can apply only if every line differs by at most 10 pcs; bigger differences need an ADMIN.
+  - Every change is a stock movement under the logged-in user's name with the reason "Map/Count <spot>: <note>".
+    Apply recomputes the plan under row locks and refuses if anything at the spot changed since the preview.
+- `GET /api/locations/lookup` uses the same "rows at a spot" rule (`app/stock_scan.py:rows_at`); output unchanged.
+
 ## Fast scanner test and location labels (branch `feature/fast-scanner`, not deployed)
 
 - `/scan-test` (ADMIN only, no database change, nothing saved on the server): compares barcode readers on the device in

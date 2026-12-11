@@ -1,4 +1,5 @@
 import hmac as _hmac
+import mimetypes
 import os
 from contextlib import asynccontextmanager
 from typing import Optional, List
@@ -32,6 +33,7 @@ from app.schemas import (
     InboundShipmentCreate,
     InboundShipmentResponse, InboundParseRequest, InboundApprovePayload, InboundRejectPayload,
     LocationImportPayload, EmptyRowsApplyPayload, LinkApplyPayload, UnlinkApplyPayload, GenderImportPayload,
+    StockScanMapPayload, StockScanCountPayload,
 )
 
 # Route-level access rules (server-side; the frontend's hidden buttons are not security).
@@ -866,32 +868,85 @@ def location_lookup(q: str = Query(..., description="Scanned or typed code, or a
     """READ ONLY: a Part 2 location and the active stock rows at it."""
     from app.location_labels import AREA_TEXT, describe, normalize_scan
     from app.models import Location
+    from app.stock_scan import rows_at
     code = normalize_scan(q)
     loc = db.query(Location).filter(Location.code == code).first()
     if not loc:
         raise HTTPException(status_code=404, detail=f"Location '{code}' not found.")
-    # Until stock is linked (step D), match on the old row/section/level values as well as the link.
-    coords = None
-    if loc.area == "SHELF":
-        coords = (str(loc.row_no), str(loc.section_no), str(loc.level_no))
-    elif loc.area in ("GROUND_FRONT", "GROUND_BACK"):
-        coords = (str(loc.row_no), "FRONT" if loc.area == "GROUND_FRONT" else "BACK", str(loc.level_no))
-    elif loc.area in ("WALL_FRONT", "WALL_BACK"):
-        coords = ("WALL", "FRONT" if loc.area == "WALL_FRONT" else "BACK", str(loc.level_no))
-    match = InventoryItem.location_id == loc.id
-    if coords:
-        match = or_(match, (func.upper(func.trim(InventoryItem.row_pos)) == coords[0])
-                    & (func.upper(func.trim(InventoryItem.section)) == coords[1])
-                    & (func.trim(InventoryItem.level) == coords[2]))
-    items = (db.query(InventoryItem)
-             .filter(InventoryItem.warehouse_part == "PART_2", ACTIVE_ITEM, match)
-             .order_by(InventoryItem.style.asc(), InventoryItem.color.asc(), InventoryItem.size.asc()).all())
+    # Until stock is linked (step D), rows_at matches the old row/section/level values as well as the link.
+    items = rows_at(db, loc)
     return {
         "code": loc.code, "description": describe(loc), "area": AREA_TEXT.get(loc.area), "active": loc.is_active,
         "rows": len(items), "pieces": sum(i.quantity for i in items),
         "items": [{"style": i.style, "color": i.color, "size": i.size, "pcs_per_box": i.pcs_per_box,
                    "quantity": i.quantity, "box_num": i.box_num} for i in items],
     }
+
+
+# ----------------------------------------------------------------------------- Map / Count location (/stock-scan)
+@app.get("/api/stock-scan/location", dependencies=SUPERVISOR_ONLY)
+def stock_scan_location(code: str = Query(..., max_length=200), mode: str = Query("map", pattern="^(map|count)$"),
+                        db: Session = Depends(get_db)):
+    """READ ONLY: a Part 2 storage spot and its active rows. mode=count is blind: no quantities."""
+    from app.stock_scan import location_view
+    return location_view(db, code, blind=(mode == "count"))
+
+
+@app.post("/api/stock-scan/map/preview", dependencies=SUPERVISOR_ONLY)
+def stock_scan_map_preview(payload: StockScanMapPayload, db: Session = Depends(get_db)):
+    from app.stock_scan import find_location, plan_map
+    return plan_map(db, find_location(db, payload.code), [x.model_dump() for x in payload.lines])
+
+
+@app.post("/api/stock-scan/map/apply")
+def stock_scan_map_apply(payload: StockScanMapPayload, db: Session = Depends(get_db),
+                         user: WarehouseUser = Depends(require_supervisor)):
+    """Exactly the previewed lines: STOCK_IN to the same row or a NEW_ENTRY row, each a movement by this user."""
+    from app.stock_scan import apply_map
+    if not payload.plan_hash:
+        raise HTTPException(status_code=400, detail="Preview first. Nothing was changed.")
+    try:
+        result = apply_map(db, payload.code, [x.model_dump() for x in payload.lines], payload.note,
+                           payload.plan_hash, _actor_name(user))
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=ACTIVE_SLOT_CONFLICT_MESSAGE)
+    return {"status": "ok", **result}
+
+
+@app.post("/api/stock-scan/count/preview")
+def stock_scan_count_preview(payload: StockScanCountPayload, db: Session = Depends(get_db),
+                             user: WarehouseUser = Depends(require_supervisor)):
+    from app.stock_scan import count_can_apply, find_location, plan_count
+    plan = plan_count(db, find_location(db, payload.code), [x.model_dump() for x in payload.counts],
+                      [x.model_dump() for x in payload.found])
+    return {**plan, "can_apply": count_can_apply(plan, (user.role or "").upper())}
+
+
+@app.post("/api/stock-scan/count/apply")
+def stock_scan_count_apply(payload: StockScanCountPayload, db: Session = Depends(get_db),
+                           user: WarehouseUser = Depends(require_supervisor)):
+    """Exactly the previewed count: SET_EXACT per changed row, rows counted 0 deactivated, found lines NEW_ENTRY.
+    A line off by more than COUNT_MANAGER_LIMIT pcs needs an ADMIN."""
+    from app.stock_scan import apply_count
+    if not payload.plan_hash:
+        raise HTTPException(status_code=400, detail="Preview first. Nothing was changed.")
+    try:
+        result = apply_count(db, payload.code, [x.model_dump() for x in payload.counts],
+                             [x.model_dump() for x in payload.found], payload.note, payload.plan_hash,
+                             _actor_name(user), (user.role or "").upper())
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=ACTIVE_SLOT_CONFLICT_MESSAGE)
+    return {"status": "ok", **result}
 
 
 @app.delete("/api/items/{item_id}", dependencies=SUPERVISOR_ONLY)
@@ -2619,6 +2674,7 @@ def _safe_next(next_url: Optional[str]) -> Optional[str]:
 
 
 static_dir = os.path.join(os.path.dirname(__file__), "static")
+mimetypes.add_type("application/wasm", ".wasm")   # the scanner's WASM (static/vendor): browsers need this type
 if os.path.exists(static_dir):
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
@@ -2669,6 +2725,15 @@ if os.path.exists(static_dir):
         if user.role != "ADMIN":
             return RedirectResponse(url="/", status_code=302)
         return FileResponse(os.path.join(static_dir, "scan_test.html"))
+
+    @app.get("/stock-scan")
+    def serve_stock_scan_page(request: Request, db: Session = Depends(get_db)):
+        user = get_optional_user(request, db)
+        if not user:
+            return RedirectResponse(url="/login?next=/stock-scan", status_code=302)
+        if user.role not in ("ADMIN", "MANAGER"):
+            return RedirectResponse(url="/", status_code=302)
+        return FileResponse(os.path.join(static_dir, "stock_scan.html"))
 
     @app.get("/admin/gender")
     def serve_gender_import_page(request: Request, db: Session = Depends(get_db)):
