@@ -728,43 +728,136 @@ def apply_location_links(payload: LinkApplyPayload, db: Session = Depends(get_db
     return {"status": "ok", **result}
 
 
+def _filter_label_row(q, row: str):
+    """Location query limited to one row number, WALL or SPECIAL (labels and the tick list)."""
+    from app.models import Location
+    r = row.strip().upper()
+    if r == "WALL":
+        return q.filter(Location.area.in_(("WALL_FRONT", "WALL_BACK")))
+    if r == "SPECIAL":
+        return q.filter(Location.location_type != "STORAGE")
+    if r.isdigit():
+        return q.filter(Location.row_no == int(r))
+    raise HTTPException(status_code=400, detail="row must be a row number, WALL or SPECIAL.")
+
+
+def _label_size(size: Optional[str]):
+    """(width, height, qr_template, base) from the settings, with the size chosen for this print if given."""
+    from app.location_labels import chosen_size, label_settings
+    width, height, qr_template, base = label_settings()
+    try:
+        chosen = chosen_size(size)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if chosen:
+        width, height = chosen
+    return width, height, qr_template, base
+
+
+def _label_selection(db: Session, codes: str) -> dict:
+    """What a 'print many' selection prints (active spots), plus deactivated / missing codes and input errors."""
+    from app.location_labels import resolve_selection
+    from app.models import Location
+    return resolve_selection(codes, db.query(Location).all())
+
+
+def _pdf_response(pdf: bytes, filename: str) -> Response:
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{filename}"'})
+
+
 @app.get("/api/locations/labels.pdf", dependencies=SUPERVISOR_ONLY)
 def location_labels_pdf(
     code: Optional[str] = Query(None, description="One spot, e.g. R3-S5-L2"),
     row: Optional[str] = Query(None, description="One row number, or WALL, or SPECIAL"),
     all: bool = Query(False, description="Every active spot"),
+    codes: Optional[str] = Query(None, description="Print many: codes and ranges, e.g. R3-S5-L2, R8-S30-L1..R8-S32-L4"),
+    size: Optional[str] = Query(None, description="4x6 or 4x2 (default: the LOCATION_LABEL_SIZE setting)"),
     db: Session = Depends(get_db),
 ):
     """Zebra thermal labels (one per page) for active Part 2 locations. Size and QR content: app/location_labels.py."""
-    from app.location_labels import build_labels_pdf, label_order, label_settings, normalize_scan
+    from app.location_labels import MAX_LABELS, build_labels_pdf, label_order, normalize_scan
     from app.models import Location
-    if sum(bool(x) for x in (code, row, all)) != 1:
-        raise HTTPException(status_code=400, detail="Choose exactly one: code, row, or all.")
+    if sum(bool(x) for x in (code, row, all, codes)) != 1:
+        raise HTTPException(status_code=400, detail="Choose exactly one: code, row, all, or codes.")
+    width, height, qr_template, base = _label_size(size)
+    if codes:
+        sel = _label_selection(db, codes)
+        if sel["errors"]:
+            raise HTTPException(status_code=400, detail="Nothing printed. Fix: " + "; ".join(sel["errors"][:10]))
+        if len(sel["print"]) > MAX_LABELS:
+            raise HTTPException(status_code=400, detail=f"{len(sel['print'])} labels: at most {MAX_LABELS} per print. "
+                                                        "Nothing printed; split the selection.")
+        locations, name = sel["print"], "selection"
+        if not locations:
+            raise HTTPException(status_code=404, detail="No active location in this selection. Nothing to print.")
+        return _pdf_response(build_labels_pdf(locations, base, width, height, qr_template),
+                             f"part2_labels_{name}_{len(locations)}_{width:g}x{height:g}in.pdf")
     q = db.query(Location).filter(Location.is_active.is_(True))
     if code:
         q = q.filter(Location.code == normalize_scan(code))
         name = normalize_scan(code)
     elif row:
-        r = row.strip().upper()
-        if r == "WALL":
-            q = q.filter(Location.area.in_(("WALL_FRONT", "WALL_BACK")))
-        elif r == "SPECIAL":
-            q = q.filter(Location.location_type != "STORAGE")
-        elif r.isdigit():
-            q = q.filter(Location.row_no == int(r))
-        else:
-            raise HTTPException(status_code=400, detail="row must be a row number, WALL or SPECIAL.")
-        name = f"row_{r}"
+        q = _filter_label_row(q, row)
+        name = f"row_{row.strip().upper()}"
     else:
         name = "all"
     locations = sorted(q.all(), key=label_order)
     if not locations:
         raise HTTPException(status_code=404, detail="No active location matches. Nothing to print.")
-    width, height, qr_template, base = label_settings()
     pdf = build_labels_pdf(locations, base, width, height, qr_template)
-    filename = f"part2_labels_{name}_{len(locations)}_{width:g}x{height:g}in.pdf"
-    return Response(content=pdf, media_type="application/pdf",
-                    headers={"Content-Disposition": f'inline; filename="{filename}"'})
+    return _pdf_response(pdf, f"part2_labels_{name}_{len(locations)}_{width:g}x{height:g}in.pdf")
+
+
+@app.get("/api/locations/labels/selection", dependencies=SUPERVISOR_ONLY)
+def location_label_selection(codes: str = Query(..., description="Codes and ranges, e.g. R8-S30-L1..R8-S32-L4"),
+                             db: Session = Depends(get_db)):
+    """READ ONLY preview of 'print many': which active spots would print, which are deactivated or missing."""
+    from app.location_labels import MAX_LABELS
+    sel = _label_selection(db, codes)
+    printable = [x.code for x in sel["print"]]
+    return {"print": printable, "count": len(printable), "inactive": sel["inactive"], "missing": sel["missing"],
+            "errors": sel["errors"], "max": MAX_LABELS,
+            "can_print": bool(printable) and not sel["errors"] and len(printable) <= MAX_LABELS}
+
+
+@app.get("/api/locations/labels/test.pdf", dependencies=SUPERVISOR_ONLY)
+def location_test_label(size: Optional[str] = Query(None, description="4x6 or 4x2"),
+                        code: Optional[str] = Query(None, description="Code to print (default R8-S32-L2)")):
+    """One test label with the real layout (QR + Code 128 + big address); reads and writes nothing."""
+    from app.location_labels import TEST_LABEL_CODE, build_labels_pdf, test_label_location
+    width, height, qr_template, base = _label_size(size)
+    try:
+        loc = test_label_location(code or TEST_LABEL_CODE)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _pdf_response(build_labels_pdf([loc], base, width, height, qr_template),
+                         f"test_label_{loc.code}_{width:g}x{height:g}in.pdf")
+
+
+@app.get("/api/locations/codes", dependencies=SUPERVISOR_ONLY)
+def location_codes(row: str = Query(..., description="Row number, WALL or SPECIAL"), db: Session = Depends(get_db)):
+    """Every spot of one row (active and deactivated), in print order: the tick list for 'print many'."""
+    from app.location_labels import describe, label_order
+    from app.models import Location
+    locations = sorted(_filter_label_row(db.query(Location), row).all(), key=label_order)
+    return [{"code": x.code, "active": bool(x.is_active), "description": describe(x)} for x in locations]
+
+
+# ----------------------------------------------------------------------------- /scan-test (ADMIN): compare readers
+@app.get("/api/scan-test/config", dependencies=ADMIN_ONLY)
+def scan_test_config():
+    """Which readers can run, the paid SDK keys that are set (admins only, never cached) and the test-sheet values."""
+    from app.scan_test import TEST_CODES, reader_config
+    body = {"readers": reader_config(), "test_codes": [{"format": c["format"], "text": c["text"]} for c in TEST_CODES]}
+    return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/scan-test/sheet.pdf", dependencies=ADMIN_ONLY)
+def scan_test_sheet():
+    """Printable test sheet: QR, Code 128, UPC-A, EAN-13, Code 39, GS1-128, a small Code 128 and the label codes."""
+    from app.scan_test import build_test_sheet
+    return _pdf_response(build_test_sheet(), "scanner_test_sheet.pdf")
 
 
 @app.get("/api/locations/lookup", dependencies=LOGIN_REQUIRED)
@@ -2567,6 +2660,15 @@ if os.path.exists(static_dir):
         if user.role != "ADMIN":
             return RedirectResponse(url="/", status_code=302)
         return FileResponse(os.path.join(static_dir, "locations.html"))
+
+    @app.get("/scan-test")
+    def serve_scan_test_page(request: Request, db: Session = Depends(get_db)):
+        user = get_optional_user(request, db)
+        if not user:
+            return RedirectResponse(url="/login?next=/scan-test", status_code=302)
+        if user.role != "ADMIN":
+            return RedirectResponse(url="/", status_code=302)
+        return FileResponse(os.path.join(static_dir, "scan_test.html"))
 
     @app.get("/admin/gender")
     def serve_gender_import_page(request: Request, db: Session = Depends(get_db)):

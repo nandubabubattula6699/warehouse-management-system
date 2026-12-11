@@ -5,15 +5,21 @@ Settings (environment variables):
   LOCATION_LABEL_SIZE      label size in inches "WIDTHxHEIGHT". Default "4x6" (portrait, same roll as Allbirds).
                            "4x2" gives a compact landscape label.
   LOCATION_LABEL_QR        what the QR holds; "{code}" is the location code and "{base}" the WMS address.
-                           Default "{base}/loc/{code}" (a link ending with the code); "{code}" alone = plain code.
+                           Default "{code}": the plain address, e.g. R8-S32-L2 (same value as the barcode; read by the
+                           app's scanners and scanner guns). "{base}/loc/{code}" makes it a link for the phone's own
+                           camera app instead.
   LOCATION_LABEL_BASE_URL  the WMS address used for "{base}". Default: production, https://alexander-warehouse.up.railway.app
-Every label carries the code three ways: printed large (to read and type), a QR (phone camera) and a Code 128
-barcode of the code only (scanner gun). The lookup page accepts all three: QR link, plain code, typed code.
+Every label carries the code three ways: printed large (to read and type), a QR and a Code 128 barcode (by default
+both hold just the code). The lookup page accepts a plain code, a link ending with the code, or a typed code.
+
+Printing: one spot, one row, wall, special spots, all, or a selection ("print many": codes and ranges such as
+R8-S30-L1..R8-S32-L4, see resolve_selection). Sizes 4x6 and 4x2 can be chosen per print (SIZES).
 """
 import io
 import math
 import os
 import re
+from types import SimpleNamespace
 
 import segno
 from reportlab.graphics.barcode.code128 import Code128
@@ -23,7 +29,10 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 
 DEFAULT_SIZE = "4x6"
-DEFAULT_QR = "{base}/loc/{code}"
+DEFAULT_QR = "{code}"
+SIZES = {"4x6": (4.0, 6.0), "4x2": (4.0, 2.0)}   # sizes that can be chosen per print
+MAX_LABELS = 500                                 # most labels in one selection PDF
+TEST_LABEL_CODE = "R8-S32-L2"
 DEFAULT_BASE_URL = "https://alexander-warehouse.up.railway.app"
 _SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*[xX]\s*(\d+(?:\.\d+)?)\s*$")
 AREA_TEXT = {"SHELF": "Shelf", "GROUND_FRONT": "Ground front", "GROUND_BACK": "Ground back",
@@ -68,8 +77,14 @@ def describe(loc) -> str:
     return " · ".join(parts)
 
 
+def make_qr(data: str):
+    """Always a regular QR code (three finder squares). segno.make picks a Micro QR for short content (e.g. an LPN
+    number), which phone cameras can't read, so Micro is never allowed."""
+    return segno.make_qr(data, error="m")
+
+
 def _draw_qr(c, data: str, x0: float, y0: float, size: float):
-    q = segno.make(data, error="m")
+    q = make_qr(data)
     matrix = q.matrix
     n = len(matrix)
     cell = size / float(n)
@@ -145,7 +160,7 @@ def _draw_portrait(c, loc, qr_data, W, H):
     qr_size = min(inner * 0.86, qr_top - qr_bottom_limit - note_size * 1.6)
     qr_y = qr_top - qr_size
     _draw_qr(c, qr_data, cx - qr_size / 2.0, qr_y, qr_size)
-    _centered(c, "QR: phone camera", "Helvetica", note_size, cx, qr_y - note_size * 1.4)
+    _centered(c, "QR: scan in the app", "Helvetica", note_size, cx, qr_y - note_size * 1.4)
 
     _draw_barcode(c, loc.code, cx, bar_y, inner, bar_h)
     code_txt = max(9.0, H * 0.03)
@@ -176,7 +191,7 @@ def _draw_landscape(c, loc, qr_data, W, H):
     bar_y = m + note * 1.3
     bar_h = max(0.25 * inch, y - tag_size * 0.9 - bar_y - 2)
     _draw_barcode(c, loc.code, cx, bar_y, col, bar_h)
-    _centered(c, "Barcode: scanner gun · QR: phone camera", "Helvetica", note, cx, m)
+    _centered(c, "Barcode: scanner gun · QR: scan in the app", "Helvetica", note, cx, m)
 
 
 def build_labels_pdf(locations, base_url: str, width_in: float, height_in: float, qr_template: str) -> bytes:
@@ -194,6 +209,113 @@ def build_labels_pdf(locations, base_url: str, width_in: float, height_in: float
         c.showPage()
     c.save()
     return buf.getvalue()
+
+
+def chosen_size(value):
+    """'4x6' / '4x2' (any case, spaces ignored) -> (width_in, height_in); None when not given; ValueError otherwise."""
+    if value is None or not str(value).strip():
+        return None
+    key = "".join(str(value).split()).lower()
+    if key not in SIZES:
+        raise ValueError(f"Label size must be one of {', '.join(SIZES)}.")
+    return SIZES[key]
+
+
+def test_label_location(code: str = TEST_LABEL_CODE):
+    """A stand-in location for the test label (not read from or written to the database)."""
+    p = parse_code(code)
+    if p is None or p["area"] is None:
+        raise ValueError(f"'{code}' is not a storage location code like {TEST_LABEL_CODE}.")
+    return SimpleNamespace(code=normalize_scan(code), location_type="STORAGE", area=p["area"], row_no=p["row"],
+                           section_no=p["section"], level_no=p["level"], is_active=True)
+
+
+# ----------------------------------------------------------------------------- print many (selection)
+_CODE_RE = {
+    "SHELF": re.compile(r"^R(\d+)-S(\d+)-L(\d+)$"),
+    "GROUND_FRONT": re.compile(r"^R(\d+)-GF-L(\d+)$"),
+    "GROUND_BACK": re.compile(r"^R(\d+)-GB-L(\d+)$"),
+    "WALL_FRONT": re.compile(r"^W-SF-L(\d+)$"),
+    "WALL_BACK": re.compile(r"^W-SB-L(\d+)$"),
+}
+_SPECIAL_RE = re.compile(r"^R-[A-Z]+$")
+
+
+def parse_code(code: str):
+    """A location code -> {area, row, section, level}; special spots (R-RECV ...) -> area None; None if not a code."""
+    c = normalize_scan(code)
+    for area, rx in _CODE_RE.items():
+        m = rx.match(c)
+        if m:
+            g = [int(x) for x in m.groups()]
+            if area == "SHELF":
+                return {"area": area, "row": g[0], "section": g[1], "level": g[2]}
+            if area.startswith("GROUND"):
+                return {"area": area, "row": g[0], "section": None, "level": g[1]}
+            return {"area": area, "row": None, "section": None, "level": g[0]}
+    if _SPECIAL_RE.match(c):
+        return {"area": None, "row": None, "section": None, "level": None}
+    return None
+
+
+def parse_selection(spec: str):
+    """'R3-S5-L2, R8-S30-L1..R8-S32-L4' -> (codes, ranges, errors). Separators: comma, semicolon, space, new line.
+    A range joins two codes of the same kind with '..': same row (and area); every section and level in between."""
+    text = re.sub(r"\s*\.\.\s*", "..", str(spec or ""))
+    codes, ranges, errors = [], [], []
+    for token in re.split(r"[\s,;]+", text.strip()):
+        if not token:
+            continue
+        if ".." in token:
+            parts = token.split("..")
+            ends = [parse_code(x) for x in parts] if len(parts) == 2 else [None]
+            if len(parts) != 2 or None in ends:
+                errors.append(f"'{token}' is not a range like R8-S30-L1..R8-S32-L4")
+            elif ends[0]["area"] is None or ends[0]["area"] != ends[1]["area"] or ends[0]["row"] != ends[1]["row"]:
+                errors.append(f"'{token}': both ends must be the same kind of spot in the same row")
+            else:
+                ranges.append((normalize_scan(parts[0]), normalize_scan(parts[1])))
+        elif parse_code(token) is None:
+            errors.append(f"'{token}' is not a location code")
+        else:
+            codes.append(normalize_scan(token))
+    return codes, ranges, errors
+
+
+def _in_range(loc, a, b) -> bool:
+    if loc.location_type != "STORAGE" or loc.area != a["area"] or loc.row_no != a["row"]:
+        return False
+    lo_l, hi_l = sorted((a["level"], b["level"]))
+    if not lo_l <= (loc.level_no or 0) <= hi_l:
+        return False
+    if a["area"] != "SHELF":
+        return True
+    lo_s, hi_s = sorted((a["section"], b["section"]))
+    return lo_s <= (loc.section_no or 0) <= hi_s
+
+
+def resolve_selection(spec: str, locations) -> dict:
+    """What a selection would print, from ALL locations (active and deactivated). Nothing is guessed:
+    a typed code or range end that is no location is listed as missing; deactivated spots are listed, not printed."""
+    codes, ranges, errors = parse_selection(spec)
+    by_code = {loc.code: loc for loc in locations}
+    chosen, missing = {}, []
+    for c in codes:
+        if c in by_code:
+            chosen[c] = by_code[c]
+        elif c not in missing:
+            missing.append(c)
+    for start, end in ranges:
+        for c in (start, end):
+            if c not in by_code and c not in missing:
+                missing.append(c)
+        a, b = parse_code(start), parse_code(end)
+        for loc in locations:
+            if _in_range(loc, a, b):
+                chosen[loc.code] = loc
+    ordered = sorted(chosen.values(), key=label_order)
+    return {"print": [x for x in ordered if x.is_active], "inactive": [x.code for x in ordered if not x.is_active],
+            "missing": missing, "errors": errors}
 
 
 def label_order(loc):

@@ -273,6 +273,8 @@ document.getElementById("unlinkApplyBtn").addEventListener("click", async () => 
 
 loadLinkRuns();
 
+const labelSize = () => `size=${encodeURIComponent(document.getElementById("labelSize").value)}`;
+
 document.querySelectorAll(".label-btn").forEach(btn => btn.addEventListener("click", () => {
   const kind = btn.dataset.label;
   let qs = "all=true";
@@ -281,7 +283,79 @@ document.querySelectorAll(".label-btn").forEach(btn => btn.addEventListener("cli
     if (!v) { showToast(kind === "code" ? "Type a code first" : "Type a row number, WALL or SPECIAL", "error"); return; }
     qs = `${kind}=${encodeURIComponent(v)}`;
   }
-  window.open(`/api/locations/labels.pdf?${qs}`, "_blank");
+  window.open(`/api/locations/labels.pdf?${qs}&${labelSize()}`, "_blank");
 }));
+
+document.getElementById("testLabelBtn").addEventListener("click", () => {
+  window.open(`/api/locations/labels/test.pdf?${labelSize()}`, "_blank");
+});
+
+// ---------------------------------------------------------------- print many: check first, then print exactly that
+let checkedCodes = null;   // the text that was checked; printing needs a fresh check after any change
+
+function manyText() { return document.getElementById("manyCodes").value.trim(); }
+
+function resetMany() {
+  checkedCodes = null;
+  document.getElementById("manyPrintBtn").disabled = true;
+}
+document.getElementById("manyCodes").addEventListener("input", resetMany);
+
+document.getElementById("tickLoadBtn").addEventListener("click", async () => {
+  const row = document.getElementById("tickRow").value.trim();
+  if (!row) { showToast("Type a row number, WALL or SPECIAL", "error"); return; }
+  const res = await fetch(`/api/locations/codes?row=${encodeURIComponent(row)}`);
+  const data = await res.json().catch(() => ({}));
+  const box = document.getElementById("tickList");
+  box.textContent = "";
+  if (!res.ok) { showToast(data.detail || "Could not load the spots", "error"); box.hidden = true; return; }
+  if (!data.length) { box.textContent = "No spots in this row."; box.hidden = false; return; }
+  const chosen = new Set(manyText().toUpperCase().split(/[\s,;]+/).filter(Boolean));
+  data.forEach(spot => {
+    const label = el("label", "flex items-center gap-1" + (spot.active ? "" : " text-slate-500 line-through"));
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.disabled = !spot.active;
+    cb.checked = chosen.has(spot.code);
+    cb.addEventListener("change", () => {
+      const parts = manyText().split(/[\s,;]+/).filter(Boolean).filter(c => c.toUpperCase() !== spot.code);
+      if (cb.checked) parts.push(spot.code);
+      document.getElementById("manyCodes").value = parts.join(", ");
+      resetMany();
+    });
+    label.title = spot.description + (spot.active ? "" : " (deactivated)");
+    label.appendChild(cb);
+    label.appendChild(el("span", "", spot.code));
+    box.appendChild(label);
+  });
+  box.hidden = false;
+});
+
+document.getElementById("manyCheckBtn").addEventListener("click", async () => {
+  const text = manyText();
+  const out = document.getElementById("manyResult");
+  resetMany();
+  if (!text) { showToast("Type codes or ranges, or tick spots", "error"); return; }
+  const res = await fetch(`/api/locations/labels/selection?codes=${encodeURIComponent(text)}`);
+  const data = await res.json().catch(() => ({}));
+  out.textContent = "";
+  out.hidden = false;
+  if (!res.ok) { out.appendChild(el("div", "text-red-300", data.detail || "Check failed")); return; }
+  out.appendChild(el("div", "font-bold " + (data.can_print ? "text-emerald-300" : "text-amber-300"),
+    `${data.count} label(s) to print` + (data.count > data.max ? ` - more than ${data.max}: split the selection` : "")));
+  if (data.errors.length) out.appendChild(listBlock("Not understood: fix these first", data.errors, "border-red-500/50 text-red-200"));
+  if (data.missing.length) out.appendChild(listBlock("No such spot (not printed)", data.missing, "border-amber-500/50 text-amber-200"));
+  if (data.inactive.length) out.appendChild(listBlock("Deactivated (not printed)", data.inactive, "border-slate-600 text-slate-300"));
+  if (data.print.length) out.appendChild(el("div", "text-slate-400 font-mono", data.print.slice(0, 60).join(", ") + (data.print.length > 60 ? " …" : "")));
+  if (data.can_print) {
+    checkedCodes = text;
+    document.getElementById("manyPrintBtn").disabled = false;
+  }
+});
+
+document.getElementById("manyPrintBtn").addEventListener("click", () => {
+  if (checkedCodes === null || checkedCodes !== manyText()) { resetMany(); showToast("Check again first", "error"); return; }
+  window.open(`/api/locations/labels.pdf?codes=${encodeURIComponent(checkedCodes)}&${labelSize()}`, "_blank");
+});
 
 loadSummary();

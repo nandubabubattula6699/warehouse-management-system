@@ -1,5 +1,32 @@
 # Changelog
 
+## Fast scanner test and location labels (branch `feature/fast-scanner`, not deployed)
+
+- `/scan-test` (ADMIN only, no database change, nothing saved on the server): compares barcode readers on the device in
+  hand, back camera at 1280x720 or 1920x1080, continuous autofocus where the device allows it, centre scan box, beep +
+  vibrate (Android) on each read.
+  - a) the current reader (ZXing JS 0.21.3, the receiving settings), b) zxing-wasm 3.1.8, c) the browser's
+    BarcodeDetector (Android Chrome; not on iPhone / iPad), and "a + b + c on the same frames".
+  - d) Scandit 8.7.2, e) STRICH 1.18.1, f) Dynamsoft 11.6.5000: each loads only when its key is set
+    (`SCANDIT_LICENSE_KEY`, `STRICH_LICENSE_KEY`, `DYNAMSOFT_LICENSE_KEY`); keys are never in code or logs and are sent
+    only to admins (`GET /api/scan-test/config`, `Cache-Control: no-store`). Not yet run with a real key.
+  - d) uses Scandit SparkScan (the trial licence is for SparkScan): Scandit's own UI and camera, continuous scanning,
+    its sound/haptics off (the page gives the same beep for every reader); the resolution choice does not apply to it.
+  - Measures load time, camera open, first read, time per scan (median / p90), decode ms per frame and which formats were
+    read. Results stay on the device (table + CSV download).
+  - Printable test sheet `GET /api/scan-test/sheet.pdf`: QR, Code 128, UPC-A, EAN-13, Code 39, GS1-128, a small Code 128
+    and the label QR + barcode. Every code was decoded back to its value with zxing-wasm before release.
+- Location labels:
+  - QR = the plain address (e.g. `R8-S32-L2`), same as the Code 128. `LOCATION_LABEL_QR={base}/loc/{code}` brings the
+    link back. QR codes are always regular QR, never Micro QR (segno picks Micro QR for short text).
+  - Size per print on `/locations`: 4x6 or 4x2 (`size=` on `GET /api/locations/labels.pdf`).
+  - Print many: codes and ranges (`R8-S30-L1..R8-S32-L4` = sections 30-32, levels 1-4 of row 8; wall and ground ranges
+    by level), or ticked from a row. Check first (`GET /api/locations/labels/selection`): missing and deactivated spots
+    are listed, not printed; input that is not understood prints nothing; at most 500 labels per print.
+  - Test label: `GET /api/locations/labels/test.pdf?size=4x6|4x2` (R8-S32-L2, real layout, reads nothing).
+- `scripts/scan_test_tunnel.ps1`: temporary HTTPS access for phones through a Cloudflare quick tunnel, LOCAL database only
+  (refuses any non-local `DATABASE_URL`), app on 127.0.0.1, app and tunnel end together when the script ends.
+
 ## Allbirds gender (branch `feature/allbirds-gender`, not deployed)
 
 - Migration `0004a` (after `0004`; the receiving migrations `0005`-`0008` join it later through a merge migration): new

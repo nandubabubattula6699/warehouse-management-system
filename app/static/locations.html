@@ -29,13 +29,34 @@
 
     <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
       <h2 class="text-sm font-bold uppercase text-slate-300">Print labels (Zebra, one label per page)</h2>
-      <p class="text-xs text-slate-400">Opens a PDF of the active locations. Print it on the Zebra at 100% (actual size). Scan any label with <a href="/loc" class="underline">Location lookup</a>.</p>
+      <p class="text-xs text-slate-400">Opens a PDF of the active locations. Print it on the Zebra at 100% (actual size). QR and barcode both hold the address (e.g. R8-S32-L2). Scan any label with <a href="/loc" class="underline">Location lookup</a>.</p>
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <label class="text-slate-400">Size</label>
+        <select id="labelSize" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2">
+          <option value="4x6">4 x 6 in</option>
+          <option value="4x2">4 x 2 in</option>
+        </select>
+        <button type="button" id="testLabelBtn" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-lg font-semibold">Test label</button>
+      </div>
       <div class="flex flex-wrap items-center gap-2 text-xs">
         <input id="labelCode" type="text" placeholder="One spot, e.g. R3-S5-L2" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 font-mono uppercase w-44">
         <button type="button" data-label="code" class="label-btn bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-lg font-semibold">One spot</button>
         <input id="labelRow" type="text" placeholder="Row no., WALL or SPECIAL" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 font-mono uppercase w-44">
         <button type="button" data-label="row" class="label-btn bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-lg font-semibold">One row</button>
         <button type="button" data-label="all" class="label-btn bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-lg font-semibold">All active spots</button>
+      </div>
+      <div class="border-t border-slate-800 pt-3 space-y-2">
+        <h3 class="text-xs font-bold uppercase text-slate-300">Print many</h3>
+        <p class="text-xs text-slate-400">Type codes and ranges (e.g. <span class="font-mono">R8-S30-L1..R8-S32-L4</span> = every section 30-32, level 1-4 of row 8), or tick spots from a row. Check first: missing and deactivated spots are listed and not printed. At most 500 labels per print.</p>
+        <textarea id="manyCodes" rows="3" placeholder="R3-S5-L2, R8-S30-L1..R8-S32-L4, W-SF-L1..W-SF-L2" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 font-mono text-xs uppercase"></textarea>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <input id="tickRow" type="text" placeholder="Row no., WALL or SPECIAL" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 font-mono uppercase w-44">
+          <button type="button" id="tickLoadBtn" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-lg font-semibold">Show spots to tick</button>
+          <button type="button" id="manyCheckBtn" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-3 py-2 rounded-lg">Check (prints nothing)</button>
+          <button type="button" id="manyPrintBtn" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-3 py-2 rounded-lg disabled:opacity-40" disabled>Print these</button>
+        </div>
+        <div id="tickList" class="flex flex-wrap gap-x-3 gap-y-1 text-xs font-mono max-h-48 overflow-y-auto" hidden></div>
+        <div id="manyResult" class="space-y-1 text-xs" hidden></div>
       </div>
     </section>
 
@@ -113,6 +134,6 @@
     <div id="toast" class="fixed bottom-4 right-4 max-w-md px-4 py-3 rounded-xl text-sm font-semibold shadow-xl" hidden></div>
   </main>
 
-  <script src="/static/locations.js?v=36.0"></script>
+  <script src="/static/locations.js?v=36.1"></script>
 </body>
 </html>
