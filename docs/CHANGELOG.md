@@ -10,6 +10,8 @@
   - d) Scandit 8.7.2, e) STRICH 1.18.1, f) Dynamsoft 11.6.5000: each loads only when its key is set
     (`SCANDIT_LICENSE_KEY`, `STRICH_LICENSE_KEY`, `DYNAMSOFT_LICENSE_KEY`); keys are never in code or logs and are sent
     only to admins (`GET /api/scan-test/config`, `Cache-Control: no-store`). Not yet run with a real key.
+  - d) uses Scandit SparkScan (the trial licence is for SparkScan): Scandit's own UI and camera, continuous scanning,
+    its sound/haptics off (the page gives the same beep for every reader); the resolution choice does not apply to it.
   - Measures load time, camera open, first read, time per scan (median / p90), decode ms per frame and which formats were
     read. Results stay on the device (table + CSV download).
   - Printable test sheet `GET /api/scan-test/sheet.pdf`: QR, Code 128, UPC-A, EAN-13, Code 39, GS1-128, a small Code 128

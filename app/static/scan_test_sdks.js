@@ -22,9 +22,12 @@
     });
   }
 
-  // ------------------------------------------------------------ d) Scandit (UMD globals SDCCore, SDCBarcode)
+  // ------------------------------------------------------------ d) Scandit SparkScan (UMD globals SDCCore, SDCBarcode)
+  // The trial key is for SparkScan, Scandit's ready-made scanning UI (trigger button + mini preview). SparkScan picks
+  // its own camera and camera settings, so the page's resolution choice does not apply. Sound and haptics are off in
+  // SparkScan: the page beeps/vibrates on every read, the same for all readers. SparkScan's visual feedback stays on.
   let scanditContext = null;   // one DataCaptureContext per page (the SDK keeps a shared instance)
-  async function scandit({ el, key, resolution, onLoaded, onCamera, onRead }) {
+  async function scandit({ el, key, onLoaded, onCamera, onRead }) {
     await loadScript(SCANDIT_CORE);
     await loadScript(SCANDIT_BARCODE);   // needs SDCCore first
     const C = window.SDCCore, B = window.SDCBarcode;
@@ -34,16 +37,14 @@
     }
     const ctx = scanditContext;
     onLoaded();
-    const s = new B.BarcodeCaptureSettings();
+    const s = new B.SparkScanSettings();
     s.enableSymbologies([B.Symbology.QR, B.Symbology.Code128, B.Symbology.EAN13UPCA, B.Symbology.Code39]);
     const counts = [...Array(37)].map((_, i) => i + 4);   // 4..40 symbols: short location codes (default starts at 6)
     s.settingsForSymbology(B.Symbology.Code39).activeSymbolCounts = counts;
     s.settingsForSymbology(B.Symbology.Code128).activeSymbolCounts = counts;
     s.codeDuplicateFilter = 800;
-    s.locationSelection = C.RectangularLocationSelection.withWidthAndAspectRatio(
-      new C.NumberWithUnit(0.8, C.MeasureUnit.Fraction), 0.5);
-    const capture = await B.BarcodeCapture.forContext(ctx, s);
-    capture.addListener({
+    const spark = B.SparkScan.forSettings(s);
+    spark.addListener({
       didScan: (_mode, session) => {
         const b = session.newlyRecognizedBarcode;
         if (!b) return;
@@ -51,22 +52,19 @@
         onRead(b.data, gs1 ? "GS1-128" : new B.SymbologyDescription(b.symbology).readableName);
       },
     });
-    const camera = C.Camera.pickBestGuess();   // back camera
-    const cs = B.BarcodeCapture.recommendedCameraSettings;
-    cs.preferredResolution = resolution === "1920x1080" ? C.VideoResolution.FullHD : C.VideoResolution.HD;
-    await camera.applySettings(cs);
-    await ctx.setFrameSource(camera);
-    const view = await C.DataCaptureView.forContext(ctx);
-    view.connectToElement(el);
-    const overlay = await B.BarcodeCaptureOverlay.withBarcodeCaptureForView(capture, view);
-    await overlay.setViewfinder(new C.RectangularViewfinder(C.RectangularViewfinderStyle.Square));
-    await camera.switchToDesiredState(C.FrameSourceState.On);
+    const vs = new B.SparkScanViewSettings();
+    // Continuous + persistent preview: keeps scanning after each read, like the other readers on this page.
+    vs.defaultScanningMode = new B.SparkScanScanningModeDefault(
+      B.SparkScanScanningBehavior.Continuous, B.SparkScanPreviewBehavior.Persistent);
+    vs.soundEnabled = false;
+    vs.hapticEnabled = false;
+    const view = B.SparkScanView.forElement(el, ctx, spark, vs);   // adds SparkScan's own element inside el
+    await view.prepareScanning();
+    await view.startScanning();
     onCamera();
     return async () => {
-      await capture.setEnabled(false);
-      await camera.switchToDesiredState(C.FrameSourceState.Off);
-      await ctx.setFrameSource(null);
-      view.detachFromElement();
+      await view.stopScanning();
+      view.remove();   // SparkScan releases the camera when its element leaves the page
       await ctx.removeAllModes();
     };
   }
@@ -125,5 +123,10 @@
     return async () => { router.stopCapturing(); await cam.close(); cam.dispose(); router.dispose(); };
   }
 
-  window.SDK_READERS = { scandit: { start: scandit }, strich: { start: strich }, dynamsoft: { start: dynamsoft } };
+  window.SDK_READERS = {
+    scandit: { start: scandit,
+               note: "SparkScan: Scandit's own camera and scanning UI (tap its trigger button). The camera choice above does not apply." },
+    strich: { start: strich },
+    dynamsoft: { start: dynamsoft },
+  };
 })();

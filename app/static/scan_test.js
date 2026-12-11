@@ -166,7 +166,7 @@ if (typeof document !== "undefined" && document.getElementById("readerSelect")) 
     },
   };
   // Paid SDKs: adapters in SDK_READERS (scan_test_sdks.js). Each loads only when its key is set.
-  const SDK_LIST = [["scandit", "d) Scandit Web SDK"], ["strich", "e) STRICH"], ["dynamsoft", "f) Dynamsoft Barcode Reader"]];
+  const SDK_LIST = [["scandit", "d) Scandit SparkScan"], ["strich", "e) STRICH"], ["dynamsoft", "f) Dynamsoft Barcode Reader"]];
   const SAME_FRAMES = { id: "same", label: "a + b + c on the same frames",
                         note: "Each frame's centre box (up to 1280 px) goes to every free reader in turn: decode time and hits per reader on identical images.",
                         frame: { box: true, maxWidth: 1280, everyMs: 0 } };
@@ -478,7 +478,9 @@ if (typeof document !== "undefined" && document.getElementById("readerSelect")) 
   function showNote() {
     const v = $("readerSelect").value;
     const r = v === "same" ? SAME_FRAMES : FRAME_READERS[v];
-    $("readerNote").textContent = r ? r.note : "Runs its own camera view. Trial key from the server settings.";
+    const sdk = (window.SDK_READERS || {})[v];
+    $("readerNote").textContent = r ? r.note
+      : (sdk && sdk.note) || "Runs its own camera view. Trial key from the server settings.";
   }
 
   $("readerSelect").addEventListener("change", showNote);
