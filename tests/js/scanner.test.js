@@ -1,0 +1,50 @@
+// Shared scanner helpers (app/static/scanner.js): code normalising, location rule, format names, 2-read confirm.
+// Run: node --test tests/js/scanner.test.js (pytest runs it too: tests/test_scanner.py)
+const test = require("node:test");
+const assert = require("node:assert");
+const sc = require("../../app/static/scanner.js");
+
+test("plain codes and old link QRs both give the location code", () => {
+  assert.strictEqual(sc.normalizeScanText("R8-S32-L2"), "R8-S32-L2");
+  assert.strictEqual(sc.normalizeScanText(" r8-s32-l2 "), "R8-S32-L2");
+  assert.strictEqual(sc.normalizeScanText("https://wms.example.com/loc/R8-S32-L2"), "R8-S32-L2");
+  assert.strictEqual(sc.normalizeScanText("https://wms.example.com/loc/R8-S32-L2/"), "R8-S32-L2");
+});
+
+test("only location labels are accepted; anything else gives a hint", () => {
+  for (const ok of ["R3-S5-L2", "R14-GF-L1", "R2-GB-L3", "W-SF-L1", "W-SB-L2", "R-RECEIVING", "https://x/loc/W-SF-L1"]) {
+    assert.ok(sc.acceptLocation(ok).value, ok);
+  }
+  for (const bad of ["012345678905", "LPN00000001", "R3-S5", "C128-R8-S32-L2", "", "R3-S5-L2-X"]) {
+    const v = sc.acceptLocation(bad);
+    assert.ok(!v.value && v.hint, bad);
+  }
+});
+
+test("format names", () => {
+  assert.strictEqual(sc.formatName("QRCode"), "QR");
+  assert.strictEqual(sc.formatName("Code128", "]C0"), "Code 128");
+  assert.strictEqual(sc.formatName("Code128", "]C1"), "GS1-128");
+  assert.strictEqual(sc.formatName("UPCA"), "UPC-A");
+  assert.strictEqual(sc.formatName("EAN13"), "EAN-13");
+  assert.strictEqual(sc.formatName("Code39"), "Code 39");
+});
+
+test("a read counts on the second sighting of the same text within the window", () => {
+  const confirm = sc.makeConfirmer(1000);
+  assert.strictEqual(confirm("R3-S5-L2", 0), false);
+  assert.strictEqual(confirm("R3-S5-L2", 400), true);
+  assert.strictEqual(confirm("R3-S5-L2", 500), false);     // starts again after a confirmed read
+  assert.strictEqual(confirm("R3-S5-L3", 600), false);     // a different text starts again
+  assert.strictEqual(confirm("R3-S5-L2", 700), false);
+  assert.strictEqual(confirm("R3-S5-L2", 1800), false);    // too late: 1100 ms after the first
+  assert.strictEqual(confirm("R3-S5-L2", 2500), true);
+});
+
+test("scan box is the centre 80% x 50%", () => {
+  assert.deepStrictEqual(sc.scanBoxRect(1280, 720), { x: 128, y: 180, w: 1024, h: 360 });
+});
+
+test("the scanner loads only from this app's vendor folder", () => {
+  assert.strictEqual(sc.SCANNER_VENDOR, "/static/vendor/zxing-wasm-3.1.8/");
+});

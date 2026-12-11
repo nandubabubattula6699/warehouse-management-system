@@ -41,6 +41,11 @@ async function initWarehouseAuth() {
       }
     });
 
+    // ADMIN or MANAGER only (pages the server also limits to them, e.g. /stock-scan)
+    document.querySelectorAll(".supervisor-control").forEach(el => {
+      el.classList.toggle("hidden", !(isAdmin || userRole === "MANAGER"));
+    });
+
     document.querySelectorAll(".manager-control").forEach(el => {
       if (isManager || !data.user) {
         el.classList.remove("hidden");
