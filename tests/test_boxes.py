@@ -12,7 +12,7 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 from sqlalchemy import text
 
 from app.database import engine
-from app.box_labels import MARGIN, SMALLEST, WIDTH_IN, label_texts
+from app.box_labels import BOTTOM, MARGIN, MIN_BAR_HEIGHT, SIZES_MIN, SMALLEST, WIDTH_IN, build_box_labels_pdf, layout
 from app.boxes import contents_summary
 from app.location_labels import PRINTER_DOT, barcode_bar_width
 from app.models import Box, BoxEvent, BoxLine, InventoryItem, StockMovement
@@ -217,22 +217,74 @@ def test_summary_sizes_in_size_order_and_mixed():
     assert s["mixed"] and s["line_count"] == 2 and s["total"] == 3
 
 
-@pytest.mark.parametrize("lines", [
-    [("VDSW-2092 SND", "HEATHER CHARCOAL/BLACK", sz, 12) for sz in ("XXS", "XS", "S", "M", "L", "XL", "XXL", "3XL", "4XL", "5XL")],
-    [(f"VDBP-0{n}", "CAMO", "OS", 3) for n in range(10, 30)],
-    [("VD" + "X" * 60, "Y" * 60, "M", 1)],
-])
-def test_label_text_always_fits_a_4x2_label(lines):
-    view = {"code": "LPN10000001", "summary": contents_summary(
-        [{"style": s, "color": c, "size": z, "qty": q} for s, c, z, q in lines])}
-    W = WIDTH_IN * inch
-    inner = W - 2 * MARGIN
-    t = label_texts(view, W)
-    assert t["head_size"] >= SMALLEST and t["sizes_size"] >= SMALLEST
-    assert stringWidth(t["head"], "Helvetica-Bold", t["head_size"]) <= inner
-    total_w = stringWidth(t["total"], "Helvetica-Bold", t["total_size"]) + 0.12 * inch
-    assert stringWidth(t["sizes"], "Helvetica", t["sizes_size"]) + total_w <= inner
-    assert t["total"] == f"TOTAL {view['summary']['total']} PCS"
+def _view(lines, code="LPN10000001"):
+    ls = [{"style": st, "color": c, "size": z, "qty": q} for st, c, z, q in lines]
+    return {"code": code, "lines": ls, "summary": contents_summary(ls)}
+
+
+SINGLE = [("TEST-MUG", "WHITE", "OS", 12)]
+SIZES = [("VDAW-045", "PINK", z, q) for z, q in (("XS", 4), ("S", 6), ("M", 6), ("L", 4), ("XL", 4))]
+TEN_SIZES = [("VDSW-2092 SND", "HEATHER CHARCOAL/BLACK", z, 12)
+             for z in ("XXS", "XS", "S", "M", "L", "XL", "XXL", "3XL", "4XL", "5XL")]
+MANY_SIZES = [("VDSW-2092 SND", "BLACK", str(n), 1) for n in range(20, 60)]
+MIXED3 = [("TEST-MUG", "WHITE", "OS", 6), ("TEST-BOOK", "BLUE", "OS", 4), ("VDAW-045", "PINK", "M", 3)]
+MIXED20 = [(f"VDBP-0{n}", "HEATHER CHARCOAL/BLACK", "XXL", 300) for n in range(10, 30)]
+HUGE = [("VD" + "X" * 60, "Y" * 60, "M", 1)]
+
+
+@pytest.mark.parametrize("lines", [SINGLE, SIZES, TEN_SIZES, MANY_SIZES, MIXED3, MIXED20, HUGE])
+@pytest.mark.parametrize("reprint", [False, True])
+def test_label_layout_fits_4x2_and_never_touches_the_barcode(lines, reprint):
+    lay = layout(_view(lines), reprint)
+    W, H = lay["W"], lay["H"]
+    for txt, font, size, x, y, align in lay["items"]:
+        w = stringWidth(txt, font, size)
+        left = x - w if align == "right" else x
+        assert left >= MARGIN - 0.01 and left + w <= W - MARGIN + 0.01, txt      # inside the side margins
+        assert size >= SMALLEST and y + size * 0.75 <= H, txt                    # readable, below the top edge
+        assert y - size * 0.25 >= lay["bar_top"], txt                            # no text over the barcode
+    # Barcode: clear of the bottom edge, tall enough, quiet zones inside the label.
+    assert lay["bar_bottom"] >= BOTTOM - 0.01 and lay["bar_top"] - lay["bar_bottom"] >= MIN_BAR_HEIGHT
+    quiet = 10 * lay["bar_width"]
+    assert lay["bar_x"] - quiet >= MARGIN - 0.01 and lay["bar_x"] + lay["bar_w"] + quiet <= W - MARGIN + 0.01
+    assert round(lay["bar_width"] / PRINTER_DOT) >= 4
+    texts = [i[0] for i in lay["items"]]
+    assert texts[0] == "LPN10000001" and texts[1] == f"TOTAL {sum(x[3] for x in lines)} PCS"
+    assert ("REPRINT" in texts) == reprint
+
+
+def test_sizes_line_is_bold_and_big_and_wraps_to_two_lines():
+    one = [i for i in layout(_view(SIZES))["items"] if "XS 4" in i[0]]
+    assert len(one) == 1 and one[0][0] == "XS 4 · S 6 · M 6 · L 4 · XL 4" and one[0][1] == "Helvetica-Bold"
+    assert one[0][2] >= 13                                                       # bigger than before (12, regular)
+    items = layout(_view(TEN_SIZES))["items"]
+    sizes = [i for i in items[3:]]
+    assert len(sizes) == 2 and all(i[1] == "Helvetica-Bold" and i[2] >= SIZES_MIN for i in sizes)
+    assert " · ".join(i[0] for i in sizes).split(" · ") == ["XXS 12", "XS 12", "S 12", "M 12", "L 12", "XL 12",
+                                                            "XXL 12", "3XL 12", "4XL 12", "5XL 12"]
+    many = layout(_view(MANY_SIZES))["items"][3:]
+    assert len(many) == 2 and many[1][0].endswith("more")                       # 40 sizes: "+n more", never cut
+
+
+def test_mixed_box_shows_three_lines_then_more_and_a_shorter_barcode():
+    lay = layout(_view(MIXED3))
+    texts = [i[0] for i in lay["items"]]
+    assert texts[2] == "MIXED · 3 lines"
+    assert ["TEST-MUG WHITE OS", "6", "TEST-BOOK BLUE OS", "4", "VDAW-045 PINK M", "3"] == texts[3:]
+    lay20 = layout(_view(MIXED20))
+    texts = [i[0] for i in lay20["items"]]
+    assert texts[2] == "MIXED · 20 lines" and texts[-1] == "+17 more"
+    assert sum(1 for t in texts if t.startswith("VDBP-0")) == 3
+    single = layout(_view(SINGLE))
+    assert lay["bar_top"] < single["bar_top"]                                    # shorter, but still >= 0.4 in
+    assert lay["bar_width"] == single["bar_width"]                               # same bar thickness
+
+
+def test_sample_pdfs_build():
+    pdf = build_box_labels_pdf([_view(SINGLE), _view(SIZES, "LPN10000002"), _view(MIXED3, "LPN10000003")],
+                               [False, False, True])
+    import re
+    assert pdf.startswith(b"%PDF") and len(re.findall(rb"/Type /Page[^s]", pdf)) == 3
 
 
 def test_box_barcode_has_thick_bars():
@@ -247,18 +299,20 @@ def test_box_barcode_decodes_with_the_app_scanner(tmp_path):
     the vendored zxing-wasm; scanner.js accepts it as a box and not as a location."""
     from PIL import Image, ImageDraw
     code = "LPN10000001"
-    dots = round(barcode_bar_width(code, WIDTH_IN * inch - 2 * MARGIN) / PRINTER_DOT)
+    lay = layout(_view(MIXED3, code))                    # the mixed label: the shortest barcode
+    dots = round(lay["bar_width"] / PRINTER_DOT)
+    bar_px = round((lay["bar_top"] - lay["bar_bottom"]) / PRINTER_DOT)
     bc = Code128(code, barWidth=1, quiet=False)
     bc.validate()
     bc.encode()
     bc.decompose()
     quiet = 10 * dots
     widths = [ord(ch.upper()) - ord("A") + 1 for ch in bc.decomposed]
-    img = Image.new("L", (sum(widths) * dots + 2 * quiet, 120), 255)
+    img = Image.new("L", (sum(widths) * dots + 2 * quiet, bar_px + 20), 255)
     draw, x = ImageDraw.Draw(img), quiet
     for i, w in enumerate(widths):
         if i % 2 == 0:  # bars and spaces alternate, starting with a bar
-            draw.rectangle([x, 10, x + w * dots - 1, 109], fill=0)
+            draw.rectangle([x, 10, x + w * dots - 1, 10 + bar_px - 1], fill=0)
         x += w * dots
     f = tmp_path / "box.png"
     img.save(f)

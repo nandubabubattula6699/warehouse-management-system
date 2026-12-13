@@ -17,9 +17,11 @@
   Labelling moves no stock and writes no stock movement (the pieces are already on the shelf); each box gets a
   `LABELLED` event under the logged-in user. The pieces in boxes can never be more than the row has. Allbirds styles,
   special spots and deactivated spots are refused. Apply recomputes the plan under locks and refuses a stale preview.
-- Box labels, 4 x 2 in, Code 128 only (no QR): box number, style · color (or `MIXED · n lines`), sizes with pcs in size
-  order, `TOTAL n PCS`, and a full-width barcode with bars of whole 203-dpi dots (4+ dots). Text that does not fit
-  ends with "+n more" (full contents in Lookup). First print is recorded (`LABEL_PRINTED`); a reprint needs a reason
+- Box labels, 4 x 2 in, Code 128 only (no QR): box number and `TOTAL n PCS` on top, style · color (or
+  `MIXED · n lines`), then the sizes with pcs in size order in bold, up to 14 pt, wrapping to 2 lines if needed. Mixed
+  boxes show up to 3 lines "STYLE COLOR SIZE qty" and "+n more", with a slightly shorter barcode. The barcode has bars
+  of whole 203-dpi dots (4+ dots), quiet zones left and right, is at least 0.4 in tall and sits 0.14 in above the
+  bottom edge. Text that does not fit ends with "+n more" or "…" (full contents in Lookup). First print is recorded (`LABEL_PRINTED`); a reprint needs a reason
   (`REPRINTED`, the label says REPRINT). Empty boxes are never relabelled.
 - Lookup (`/loc`): accepts a box number (scan or type): contents, spot, state, last 10 events and "check" warnings
   when the stock rows no longer match the box (shown, never fixed automatically). A location also lists its boxes and
