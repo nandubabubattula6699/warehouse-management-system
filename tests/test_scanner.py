@@ -62,6 +62,14 @@ def test_scanner_helpers_js():
 
 
 @needs_node
+def test_scanner_flow_closes_after_a_read_js():
+    """Browser flow in a fake DOM: after a read the overlay really closes and the camera / decode loop stop."""
+    r = subprocess.run(["node", "--test", "--test-timeout=10000", "tests/js/scanner_flow.test.js"], cwd=ROOT,
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@needs_node
 def test_vendored_reader_decodes_label_qrs(tmp_path):
     """The vendored WASM reads a new label QR (plain code) and an old one (link) and scanner.js accepts both."""
     files = []

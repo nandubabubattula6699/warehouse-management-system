@@ -1,6 +1,16 @@
 # Changelog
 
-## Camera scanner, Map location and Count location (branch `feature/scanner-wasm`, not deployed)
+## Fix: camera scanner "freezes" after a read (branch `fix/scanner-freeze`, not deployed)
+
+- After a successful scan (beep) the scanner overlay stayed on screen: it was hidden with the `hidden` attribute, but
+  its Tailwind `flex` class overrides that, so the black overlay covered the page and its buttons did nothing useful
+  (the lookup ran underneath). `scanner.js` now shows/hides with an inline `display` style.
+- A closed scanner no longer restarts the camera when Switch camera is tapped (it used to start a camera and a decode
+  loop that never stopped).
+- `scanner.js?v=2` on `/loc` and `/stock-scan` so phones load the fixed file.
+- New test `tests/js/scanner_flow.test.js` runs the scanner's real browser code in a fake DOM (fails on the old code).
+
+## Camera scanner, Map location and Count location (merged in PR #8)
 
 - Shared camera scanner `app/static/scanner.js` (zxing-wasm 3.1.8, reader b from `/scan-test`): back camera, centre
   scan box, continuous autofocus where allowed, beep + vibrate; QR, Code 128, UPC-A, EAN-13, Code 39, GS1-128. A read

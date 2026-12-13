@@ -97,6 +97,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     let opts = null, stream = null, deviceId = null;
     let ov = null;
     const $ = id => document.getElementById(id);
+    // Show / hide with an inline style, never the `hidden` attribute: a Tailwind display class (the overlay's `flex`)
+    // overrides `hidden`, so the overlay stayed on screen after a read and covered the page (the iPhone "freeze").
+    const show = (node, on) => { if (node) node.style.display = on ? "" : "none"; };
 
     function loadDecoder() {
       if (!decoderReady) {
@@ -139,7 +142,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (ov) return ov;
       ov = el("div", "fixed inset-0 z-50 bg-black flex flex-col");
       ov.id = "scannerOverlay";
-      ov.hidden = true;
+      show(ov, false);
       const top = el("div", "flex items-center justify-between gap-2 px-4 py-3 bg-slate-900");
       top.appendChild(el("div", "text-sm font-black uppercase tracking-wider text-white", ""));
       top.firstChild.id = "scannerTitle";
@@ -161,9 +164,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
                                  boxShadow: "0 0 0 9999px rgba(0,0,0,0.45)" });
       const tap = el("button", "absolute inset-0 m-auto w-64 h-20 bg-sky-600 text-white rounded-2xl text-lg font-black",
                      "▶ Tap to start camera");
-      tap.type = "button"; tap.id = "scannerTap"; tap.hidden = true;
+      tap.type = "button"; tap.id = "scannerTap"; show(tap, false);
       const err = el("div", "absolute inset-x-4 top-4 bg-red-950/90 border border-red-500 text-red-100 rounded-xl p-3 text-sm");
-      err.id = "scannerError"; err.hidden = true;
+      err.id = "scannerError"; show(err, false);
       stage.append(video, box, tap, err);
 
       const bottom = el("div", "px-4 py-3 bg-slate-900 space-y-2");
@@ -183,9 +186,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       document.body.appendChild(ov);
 
       cancel.addEventListener("click", () => { const o = opts; close(); if (o && o.onCancel) o.onCancel(); });
-      sw.addEventListener("click", switchCamera);
+      sw.addEventListener("click", () => { if (opts) switchCamera(); });   // never restarts a closed scanner
       tap.addEventListener("click", async () => {
-        tap.hidden = true;
+        show(tap, false);
         try { await $("scannerVideo").play(); } catch (e) { showError(Object.assign(e, { name: "VideoPlayError" })); }
       });
       form.addEventListener("submit", (ev) => {
@@ -201,7 +204,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     function showError(e) {
       const box = $("scannerError");
       box.textContent = describeCameraError(e, { userAgent: navigator.userAgent, isSecureContext: window.isSecureContext });
-      box.hidden = false;
+      show(box, true);
     }
 
     function stopStream() {
@@ -215,7 +218,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     function close() {
       stopStream();
       opts = null;
-      if (ov) ov.hidden = true;
+      show(ov, false);
     }
 
     // A code from the camera (confirmed) or typed: accept -> result and close; wrong kind -> hint, keep scanning.
@@ -242,8 +245,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
     async function startCamera() {
       stopStream();
+      if (!opts) return;   // closed meanwhile (Cancel or a read)
       const mine = run;
-      $("scannerError").hidden = true;
+      show($("scannerError"), false);
       status("starting camera…");
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         showError({ name: "NoMediaDevices" });
@@ -269,7 +273,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       } catch (e) { /* the device keeps its own focus */ }
       const v = $("scannerVideo");
       v.srcObject = s;
-      if ((await playWithTimeout(v)) !== "playing" && mine === run) $("scannerTap").hidden = false;
+      if ((await playWithTimeout(v)) !== "playing" && mine === run) show($("scannerTap"), true);
       try { await loadDecoder(); } catch (e) { if (mine === run) showError(e); return; }
       if (mine === run) loop(mine, focus);
     }
@@ -317,8 +321,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
         if (audioCtx.state === "suspended") audioCtx.resume();
       } catch (e) { audioCtx = null; }
-      overlay().hidden = false;
       opts = o;
+      show(overlay(), true);
       $("scannerTitle").textContent = o.title || "Scan";
       $("scannerTyped").value = "";
       hint("");
