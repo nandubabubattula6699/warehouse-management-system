@@ -22,7 +22,7 @@ from tests.conftest import ROOT, TEST_DB_URL, _ensure_database_exists
 MIGR_DB_URL = urlunsplit(urlsplit(TEST_DB_URL)._replace(path="/warehouse_migrations_test"))
 assert urlsplit(MIGR_DB_URL).path.endswith("_test")  # same local *_test safety rule as conftest
 
-HEAD = "0004a"
+HEAD = "0010"
 
 
 def test_models_match_migrated_schema():
@@ -379,9 +379,125 @@ def test_0004a_adds_gender_without_changing_any_row(migr_engine):
 
     r = _alembic("downgrade", "0004", ok=False)
     assert r.returncode != 0 and "Downgrade 0004a refused" in r.stderr
-    assert f"{HEAD} (head)" in _alembic("current").stdout
+    assert _alembic("current").stdout.split()[0] == "0004a"
     with migr_engine.begin() as conn:
         conn.execute(text("UPDATE inventory_items SET gender = NULL"))
     _alembic("downgrade", "0004")
     assert "gender" not in {c["name"] for c in inspect(migr_engine).get_columns("inventory_items")}
     assert _line_snapshot(migr_engine) == line_before
+
+
+# ---------------------------------------------------------------- 0010: boxes (add-only)
+
+def _all_rows(eng):
+    """Every inventory, history, user and location row, every column: identical before and after 0010."""
+    with eng.connect() as conn:
+        return [conn.execute(text(f"SELECT * FROM {t} ORDER BY 1")).fetchall()
+                for t in ("inventory_items", "stock_movements", "warehouse_users", "locations", "location_changes")]
+
+
+def _seed_0004a(conn):
+    conn.execute(text("INSERT INTO warehouse_users (username, full_name, password_hash, role, assigned_zone, "
+                      "is_approved) VALUES ('a', 'A', 'x', 'ADMIN', 'ALL_ZONES', 1)"))
+    conn.execute(text("INSERT INTO locations (code, location_type, area, row_no, section_no, level_no, created_by) "
+                      "VALUES ('R91-S1-L1', 'STORAGE', 'SHELF', 91, 1, 1, 1)"))
+    _insert_line_cartons(conn)
+    _insert_p2(conn, "VDBP-039", 24)
+    conn.execute(text("UPDATE inventory_items SET gender = 'MEN' WHERE warehouse_part = 'PART_1' AND style = 'A12501'"))
+    conn.execute(text("INSERT INTO stock_movements (item_id, style, change_amount, quantity_after) "
+                      "SELECT id, style, quantity, quantity FROM inventory_items"))
+
+
+def test_0010_adds_box_tables_without_changing_any_row(migr_engine):
+    """From 0004a (production today): 0010 adds empty tables only; down and up again keep every row."""
+    _alembic("upgrade", "0004a")
+    with migr_engine.begin() as conn:
+        _seed_0004a(conn)
+    before, line_before = _all_rows(migr_engine), _line_snapshot(migr_engine)
+
+    _alembic("upgrade", "0010")
+    assert "0010 (head)" in _alembic("current").stdout
+    assert _all_rows(migr_engine) == before and _line_snapshot(migr_engine) == line_before
+    with migr_engine.connect() as conn:
+        for t in ("boxes", "box_lines", "box_events"):
+            assert conn.execute(text(f"SELECT count(*) FROM {t}")).scalar() == 0, t
+        assert conn.execute(text("SELECT nextval('box_number_seq')")).scalar() == 10000001
+
+    _alembic("downgrade", "0004a")
+    for t in ("boxes", "box_lines", "box_events"):
+        assert not inspect(migr_engine).has_table(t)
+    with migr_engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM pg_class WHERE relname = 'box_number_seq'")).scalar() == 0
+        assert conn.execute(text("SELECT count(*) FROM pg_proc WHERE proname IN "
+                                 "('boxes_guard', 'box_lines_guard', 'box_events_append_only')")).scalar() == 0
+    assert _all_rows(migr_engine) == before and _line_snapshot(migr_engine) == line_before
+    _alembic("upgrade", "head")
+    assert _all_rows(migr_engine) == before
+
+
+def _box(conn, number=10000001, state="IN_STOCK", loc=True):
+    return conn.execute(text(
+        "INSERT INTO boxes (code, number, state, location_id, created_by) VALUES (:c, :n, :s, :l, 1) RETURNING id"),
+        {"c": f"LPN{number:08d}", "n": number, "s": state,
+         "l": conn.execute(text("SELECT min(id) FROM locations")).scalar() if loc else None}).scalar()
+
+
+def _refused(eng, sql, match, **params):
+    with pytest.raises(Exception, match=match):
+        with eng.begin() as conn:
+            conn.execute(text(sql), params)
+
+
+def test_0010_database_rules_for_boxes(migr_engine):
+    _alembic("upgrade", "0004a")
+    with migr_engine.begin() as conn:
+        _seed_0004a(conn)
+    _alembic("upgrade", "0010")
+    with migr_engine.begin() as conn:
+        b = _box(conn)
+        conn.execute(text("INSERT INTO box_lines (box_id, line_no, item_id, style, color, size, qty, created_by) "
+                          "VALUES (:b, 1, (SELECT min(id) FROM inventory_items WHERE warehouse_part = 'PART_2'), "
+                          "'VDBP-039', 'CAMO', 'OS', 24, 1)"), {"b": b})
+        conn.execute(text("INSERT INTO box_events (box_id, event, created_by) VALUES (:b, 'LABELLED', 1)"), {"b": b})
+
+    # number range and code = LPN + 8 digits of the number
+    _refused(migr_engine, "INSERT INTO boxes (code, number, location_id, created_by) VALUES ('LPN00000001', 1, 1, 1)",
+             "ck_boxes_number")
+    _refused(migr_engine, "INSERT INTO boxes (code, number, location_id, created_by) VALUES ('LPN10000009', 10000002, 1, 1)",
+             "ck_boxes_code")
+    _refused(migr_engine, "INSERT INTO boxes (code, number, location_id, created_by) VALUES ('LPN10000001', 10000001, 1, 1)",
+             "uq_boxes")
+    _refused(migr_engine, "INSERT INTO boxes (code, number, created_by) VALUES ('LPN10000003', 10000003, 1)",
+             "ck_boxes_location")
+    _refused(migr_engine, "INSERT INTO boxes (code, number, state, location_id, created_by) "
+                          "VALUES ('LPN10000004', 10000004, 'LOST', 1, 1)", "ck_boxes_state")
+    # never deleted, truncated or renumbered; EMPTY is final
+    _refused(migr_engine, "DELETE FROM boxes", "never deleted")
+    _refused(migr_engine, "TRUNCATE boxes CASCADE", "never deleted")
+    _refused(migr_engine, "UPDATE boxes SET number = 10000005, code = 'LPN10000005'", "never change")
+    with migr_engine.begin() as conn:
+        conn.execute(text("UPDATE boxes SET state = 'MISSING', updated_at = now(), updated_by = 1"))
+        conn.execute(text("UPDATE boxes SET state = 'EMPTY', location_id = NULL"))
+    _refused(migr_engine, "UPDATE boxes SET state = 'IN_STOCK', location_id = 1", "EMPTY")
+    # lines: never deleted or edited, only marked replaced once; clean upper-case text; qty > 0
+    _refused(migr_engine, "DELETE FROM box_lines", "never deleted")
+    _refused(migr_engine, "UPDATE box_lines SET qty = 1", "never edited")
+    with migr_engine.begin() as conn:
+        conn.execute(text("UPDATE box_lines SET replaced_at = now(), replaced_by = 1"))
+    _refused(migr_engine, "UPDATE box_lines SET replaced_at = now()", "never edited")
+    ins = ("INSERT INTO box_lines (box_id, line_no, style, color, size, qty, created_by) "
+           "VALUES ((SELECT min(id) FROM boxes), :n, :s, 'BLACK', 'M', :q, 1)")
+    _refused(migr_engine, ins, "ck_box_lines_qty", n=2, s="VDX-1", q=0)
+    _refused(migr_engine, ins, "ck_box_lines_style", n=2, s="vdx-1 ", q=1)
+    # events: append-only; a reprint needs a reason
+    _refused(migr_engine, "UPDATE box_events SET note = 'x'", "append-only")
+    _refused(migr_engine, "DELETE FROM box_events", "append-only")
+    _refused(migr_engine, "INSERT INTO box_events (box_id, event, created_by) VALUES (1, 'REPRINTED', 1)",
+             "ck_box_events_reprint_reason")
+    _refused(migr_engine, "INSERT INTO box_events (box_id, event, created_by) VALUES (1, 'SHIPPED', 1)",
+             "ck_box_events_event")
+
+    # Downgrade refuses while any box is recorded.
+    r = _alembic("downgrade", "0004a", ok=False)
+    assert r.returncode != 0 and "Downgrade 0010 refused" in r.stderr
+    assert "0010 (head)" in _alembic("current").stdout

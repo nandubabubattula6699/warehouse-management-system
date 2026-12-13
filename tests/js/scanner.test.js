@@ -21,6 +21,20 @@ test("only location labels are accepted; anything else gives a hint", () => {
   }
 });
 
+test("box labels: LPN + 8 digits only; Lookup takes a location or a box", () => {
+  for (const ok of ["LPN10000001", " lpn10000001 ", "https://x/loc/LPN99999999"]) {
+    assert.ok(sc.acceptBox(ok).value, ok);
+    assert.ok(sc.acceptLocationOrBox(ok).value, ok);
+  }
+  for (const bad of ["LPN1000001", "LPN100000011", "R3-S5-L2", "012345678905", ""]) {
+    const v = sc.acceptBox(bad);
+    assert.ok(!v.value && v.hint, bad);
+  }
+  assert.strictEqual(sc.acceptLocationOrBox("R3-S5-L2").value, "R3-S5-L2");
+  assert.ok(sc.acceptLocationOrBox("012345678905").hint);
+  assert.ok(!sc.acceptLocation("LPN10000001").value);
+});
+
 test("format names", () => {
   assert.strictEqual(sc.formatName("QRCode"), "QR");
   assert.strictEqual(sc.formatName("Code128", "]C0"), "Code 128");

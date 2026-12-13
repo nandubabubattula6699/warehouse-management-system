@@ -162,6 +162,10 @@ if ALLOWED_ORIGINS:
     )
 
 
+from app.boxes_api import router as boxes_router  # noqa: E402  (Boxes / LPN: /boxes, /api/boxes/...)
+app.include_router(boxes_router)
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "database": "PostgreSQL"}
@@ -865,7 +869,8 @@ def scan_test_sheet():
 @app.get("/api/locations/lookup", dependencies=LOGIN_REQUIRED)
 def location_lookup(q: str = Query(..., description="Scanned or typed code, or a link ending with the code"),
                     db: Session = Depends(get_db)):
-    """READ ONLY: a Part 2 location and the active stock rows at it."""
+    """READ ONLY: a Part 2 location and the active stock rows at it, and the boxes recorded there."""
+    from app.boxes import boxed_by_item, boxes_at
     from app.location_labels import AREA_TEXT, describe, normalize_scan
     from app.models import Location
     from app.stock_scan import rows_at
@@ -875,11 +880,14 @@ def location_lookup(q: str = Query(..., description="Scanned or typed code, or a
         raise HTTPException(status_code=404, detail=f"Location '{code}' not found.")
     # Until stock is linked (step D), rows_at matches the old row/section/level values as well as the link.
     items = rows_at(db, loc)
+    boxed = boxed_by_item(db, [i.id for i in items])
     return {
         "code": loc.code, "description": describe(loc), "area": AREA_TEXT.get(loc.area), "active": loc.is_active,
         "rows": len(items), "pieces": sum(i.quantity for i in items),
         "items": [{"style": i.style, "color": i.color, "size": i.size, "pcs_per_box": i.pcs_per_box,
-                   "quantity": i.quantity, "box_num": i.box_num} for i in items],
+                   "quantity": i.quantity, "box_num": i.box_num, "in_boxes": boxed.get(i.id, 0)} for i in items],
+        "boxes": boxes_at(db, loc),
+        "pieces_in_boxes": sum(boxed.values()),
     }
 
 
