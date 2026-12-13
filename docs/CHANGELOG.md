@@ -1,5 +1,33 @@
 # Changelog
 
+## Boxes (LPN), part 1: Label boxes, 4x2 box labels, Lookup by box (branch `feature/boxes`, not deployed)
+
+- Migration `0010` (after `0004a`), add-only, changes no existing row:
+  - `boxes`: one physical carton, number `LPN` + 8 digits from `box_number_seq`, starting at `LPN10000001` (never the
+    same as a test label `LPN00000001...` from the parked receiving branch). State `IN_STOCK` / `MISSING` (both at a
+    location) or `EMPTY` (final, the number is never reused). Source `SHELF` (`RECEIPT` reserved for receiving later).
+    DB guard: never deleted or truncated; code, number, source and creator never change.
+  - `box_lines`: style / color / size / qty and the Part 2 stock row (`item_id`) the pieces belong to; mixed boxes
+    allowed. Never deleted or edited: a change marks the line replaced (once) and adds a new one.
+  - `box_events`: append-only (trigger), every box action with who, when, from / to spot and a note; a reprint must
+    have a reason. Downgrade refuses while any box is recorded.
+  - Names chosen not to clash with the parked receiving branch (`lpns`, `lpn_*`, `receipt_*`, revisions 0005-0008).
+- `/boxes` Label boxes (ADMIN or MANAGER; dashboard button "Label boxes"): scan a Part 2 storage spot, then
+  "Whole row = 1 box", "n box(es) of <pcs/box>" (the rest stays loose) or a mixed box from typed pieces; preview, save.
+  Labelling moves no stock and writes no stock movement (the pieces are already on the shelf); each box gets a
+  `LABELLED` event under the logged-in user. The pieces in boxes can never be more than the row has. Allbirds styles,
+  special spots and deactivated spots are refused. Apply recomputes the plan under locks and refuses a stale preview.
+- Box labels, 4 x 2 in, Code 128 only (no QR): box number and `TOTAL n PCS` on top, style · color (or
+  `MIXED · n lines`), then the sizes with pcs in size order in bold, up to 14 pt, wrapping to 2 lines if needed. Mixed
+  boxes show up to 3 lines "STYLE COLOR SIZE qty" and "+n more", with a slightly shorter barcode. The barcode has bars
+  of whole 203-dpi dots (4+ dots), quiet zones left and right, is at least 0.4 in tall and sits 0.14 in above the
+  bottom edge. Text that does not fit ends with "+n more" or "…" (full contents in Lookup). First print is recorded (`LABEL_PRINTED`); a reprint needs a reason
+  (`REPRINTED`, the label says REPRINT). Empty boxes are never relabelled.
+- Lookup (`/loc`): accepts a box number (scan or type): contents, spot, state, last 10 events and "check" warnings
+  when the stock rows no longer match the box (shown, never fixed automatically). A location also lists its boxes and
+  pieces in boxes (`/api/locations/lookup` gains `in_boxes`, `boxes`, `pieces_in_boxes`; older keys unchanged).
+- `scanner.js`: `acceptBox`, `acceptLocationOrBox` (`?v=3`).
+
 ## Fix: camera scanner "freezes" after a read (branch `fix/scanner-freeze`, not deployed)
 
 - After a successful scan (beep) the scanner overlay stayed on screen: it was hidden with the `hidden` attribute, but

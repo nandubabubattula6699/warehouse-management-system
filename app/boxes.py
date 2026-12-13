@@ -1,0 +1,360 @@
+"""
+Boxes (LPN), migration 0010: one physical carton = one number "LPN" + 8 digits (LPN10000001 ...), printed as Code 128.
+
+This file (PR C) covers:
+  - Label boxes (ADMIN or MANAGER): scan a Part 2 storage spot, build boxes from the stock rows already there
+    ("whole row = one box", "split by pcs/box", or a mixed box), preview, apply. Labelling moves NO stock and writes
+    no stock movement: the pieces are already on the shelf. Each box gets a LABELLED event with the user.
+  - Print labels: the first print is LABEL_PRINTED; any later print is a REPRINT and needs a reason.
+  - Lookup by box number (any logged-in user, read only).
+
+Rules: Part 2 storage spots only (no special spots, no deactivated spots), Allbirds styles refused, nothing deleted.
+The stock rows stay the true quantities. At a spot, the pieces in IN_STOCK boxes can never be more than the row has:
+labelling refuses that. If another screen later lowers a row below what its boxes hold, Lookup shows the box as
+"check" (nothing is guessed or changed automatically).
+"""
+import re
+
+from fastapi import HTTPException
+from sqlalchemy import func, text
+from sqlalchemy.orm import Session
+
+from app.location_engine import classify_brand_and_part
+from app.location_labels import describe, normalize_scan
+from app.models import Box, BoxEvent, BoxLine, InventoryItem, Location, WarehouseUser
+from app.stock_scan import MAX_QTY, _int, _plan_hash, find_location, location_coords, rows_at
+
+BOX_CODE_RE = re.compile(r"^LPN[0-9]{8}$")
+MAX_BOXES = 100            # boxes per apply
+MAX_BOX_LINES = 50         # lines per box
+MAX_PRINT = 200            # labels per print
+EVENTS_SHOWN = 10
+
+
+def normalize_box_code(raw: str) -> str:
+    """Scanned or typed text -> box code (a link ending with the code works too)."""
+    return normalize_scan(raw)
+
+
+def is_box_code(raw: str) -> bool:
+    return bool(BOX_CODE_RE.match(normalize_box_code(raw)))
+
+
+def _clean(v, default):
+    return ((v or "").strip() or default).upper()
+
+
+def _line_key(row: InventoryItem):
+    """Box line text from a stock row: upper case, trimmed, empty color = STANDARD, empty size = OS."""
+    return _clean(row.style, ""), _clean(row.color, "STANDARD"), _clean(row.size, "OS")
+
+
+def current_lines(db: Session, box_ids) -> dict:
+    """box_id -> its current (not replaced) lines, in line order."""
+    out = {b: [] for b in box_ids}
+    if not out:
+        return out
+    for ln in (db.query(BoxLine).filter(BoxLine.box_id.in_(list(out)), BoxLine.replaced_at.is_(None))
+               .order_by(BoxLine.box_id, BoxLine.line_no)):
+        out[ln.box_id].append(ln)
+    return out
+
+
+def boxed_by_item(db: Session, item_ids) -> dict:
+    """item_id -> pieces held by IN_STOCK boxes (current lines)."""
+    ids = list(item_ids)
+    if not ids:
+        return {}
+    q = (db.query(BoxLine.item_id, func.sum(BoxLine.qty))
+         .join(Box, Box.id == BoxLine.box_id)
+         .filter(BoxLine.item_id.in_(ids), BoxLine.replaced_at.is_(None), Box.state == "IN_STOCK")
+         .group_by(BoxLine.item_id))
+    return {item_id: int(n) for item_id, n in q}
+
+
+# ------------------------------------------------------------------------------------------------- views
+def _size_rank(size: str):
+    order = ["XXXS", "XXS", "XS", "S", "M", "L", "XL", "XXL", "2XL", "XXXL", "3XL", "4XL", "5XL"]
+    s = (size or "").upper()
+    if s in order:
+        return (0, order.index(s), s)
+    try:
+        return (1, float(s), s)
+    except ValueError:
+        return (2, 0, s)
+
+
+def contents_summary(lines) -> dict:
+    """What the label and lookups show: one style + color -> that; otherwise MIXED. Sizes in size order."""
+    styles = sorted({ln["style"] for ln in lines})
+    colors = sorted({ln["color"] for ln in lines})
+    mixed = len(styles) > 1 or len(colors) > 1
+    total = sum(ln["qty"] for ln in lines)
+    if mixed:
+        parts = [f"{ln['style']} {ln['color']} {ln['size']} {ln['qty']}" for ln in lines]
+    else:
+        per = {}
+        for ln in lines:
+            per[ln["size"]] = per.get(ln["size"], 0) + ln["qty"]
+        parts = [f"{s} {per[s]}" for s in sorted(per, key=_size_rank)]
+    return {"mixed": mixed, "style": None if mixed else (styles[0] if styles else None),
+            "color": None if mixed else (colors[0] if colors else None), "line_count": len(lines),
+            "styles": styles, "colors": colors, "size_parts": parts, "total": total}
+
+
+def _line_dict(ln: BoxLine) -> dict:
+    return {"line_no": ln.line_no, "item_id": ln.item_id, "style": ln.style, "color": ln.color, "size": ln.size,
+            "qty": ln.qty}
+
+
+def _user_names(db: Session, ids) -> dict:
+    ids = {i for i in ids if i}
+    if not ids:
+        return {}
+    return {u.id: (u.full_name or u.username) for u in db.query(WarehouseUser).filter(WarehouseUser.id.in_(ids))}
+
+
+def _loc_codes(db: Session, ids) -> dict:
+    ids = {i for i in ids if i}
+    if not ids:
+        return {}
+    return {loc.id: loc.code for loc in db.query(Location).filter(Location.id.in_(ids))}
+
+
+def _row_at_box_spot(row: InventoryItem, loc: Location) -> bool:
+    if row.location_id is not None:
+        return row.location_id == loc.id
+    coords = location_coords(loc)
+    return bool(coords) and (_clean(row.row_pos, ""), _clean(row.section, ""), (row.level or "").strip()) == coords
+
+
+def check_flags(db: Session, box: Box, lines) -> list:
+    """Reasons an IN_STOCK box and the stock rows disagree. Shown, never fixed automatically."""
+    if box.state != "IN_STOCK":
+        return []
+    flags = []
+    loc = db.get(Location, box.location_id)
+    item_ids = [ln.item_id for ln in lines if ln.item_id]
+    rows = {i.id: i for i in db.query(InventoryItem).filter(InventoryItem.id.in_(item_ids))} if item_ids else {}
+    boxed = boxed_by_item(db, item_ids)
+    for ln in lines:
+        row = rows.get(ln.item_id)
+        name = f"{ln.style} {ln.color} {ln.size}"
+        if row is None:
+            flags.append(f"{name}: no stock row is linked to this line.")
+        elif not row.is_active:
+            flags.append(f"{name}: its stock row is no longer active.")
+        elif not _row_at_box_spot(row, loc):
+            flags.append(f"{name}: its stock row is recorded at another spot ({row.location}).")
+        elif boxed.get(row.id, 0) > row.quantity:
+            flags.append(f"{name}: boxes hold {boxed[row.id]} pcs but the row has {row.quantity}. Count this spot.")
+    return flags
+
+
+def box_view(db: Session, box: Box, with_events: bool = True) -> dict:
+    lines = current_lines(db, [box.id])[box.id]
+    loc = db.get(Location, box.location_id) if box.location_id else None
+    d = {"code": box.code, "state": box.state, "source": box.source,
+         "location": loc.code if loc else None, "location_description": describe(loc) if loc else None,
+         "lines": [_line_dict(ln) for ln in lines], "summary": contents_summary([_line_dict(ln) for ln in lines]),
+         "created_at": box.created_at.isoformat() if box.created_at else None,
+         "check": check_flags(db, box, lines), "printed": _printed(db, [box.id]).get(box.id, False)}
+    if with_events:
+        evs = (db.query(BoxEvent).filter(BoxEvent.box_id == box.id)
+               .order_by(BoxEvent.id.desc()).limit(EVENTS_SHOWN).all())
+        names = _user_names(db, [e.created_by for e in evs] + [box.created_by])
+        codes = _loc_codes(db, [e.from_location_id for e in evs] + [e.to_location_id for e in evs])
+        d["created_by"] = names.get(box.created_by)
+        d["events"] = [{"event": e.event, "at": e.created_at.isoformat() if e.created_at else None,
+                        "by": names.get(e.created_by), "from": codes.get(e.from_location_id),
+                        "to": codes.get(e.to_location_id), "note": e.note} for e in evs]
+    return d
+
+
+def _printed(db: Session, box_ids) -> dict:
+    ids = list(box_ids)
+    if not ids:
+        return {}
+    done = (db.query(BoxEvent.box_id).filter(BoxEvent.box_id.in_(ids), BoxEvent.event == "LABEL_PRINTED")
+            .distinct().all())
+    return {b: True for (b,) in done}
+
+
+def find_box(db: Session, raw: str, for_update: bool = False) -> Box:
+    code = normalize_box_code(raw)
+    if not BOX_CODE_RE.match(code):
+        raise HTTPException(status_code=400, detail=f"'{code}' is not a box number (LPN + 8 digits).")
+    q = db.query(Box).filter(Box.code == code)
+    box = (q.with_for_update() if for_update else q).first()
+    if not box:
+        raise HTTPException(status_code=404, detail=f"Box {code} not found.")
+    return box
+
+
+def boxes_at(db: Session, loc: Location) -> list:
+    """IN_STOCK and MISSING boxes recorded at a spot (missing ones are shown so a person can look for them)."""
+    boxes = (db.query(Box).filter(Box.location_id == loc.id, Box.state.in_(("IN_STOCK", "MISSING")))
+             .order_by(Box.number).all())
+    lines = current_lines(db, [b.id for b in boxes])
+    printed = _printed(db, [b.id for b in boxes])
+    out = []
+    for b in boxes:
+        ls = [_line_dict(ln) for ln in lines[b.id]]
+        out.append({"code": b.code, "state": b.state, "lines": ls, "summary": contents_summary(ls),
+                    "printed": printed.get(b.id, False)})
+    return out
+
+
+def spot_view(db: Session, code: str) -> dict:
+    """Label boxes: a spot, its active rows with how many pieces are already in boxes (and free), and its boxes."""
+    loc = find_location(db, code)
+    items = rows_at(db, loc)
+    boxed = boxed_by_item(db, [i.id for i in items])
+    rows = []
+    for i in items:
+        b = boxed.get(i.id, 0)
+        rows.append({"id": i.id, "style": i.style, "color": i.color, "size": i.size, "pcs_per_box": i.pcs_per_box,
+                     "quantity": i.quantity, "boxed": b, "free": max(i.quantity - b, 0)})
+    return {"code": loc.code, "description": describe(loc), "rows": rows, "boxes": boxes_at(db, loc),
+            "pieces": sum(i.quantity for i in items), "boxed": sum(boxed.values())}
+
+
+# ------------------------------------------------------------------------------------------------- label boxes
+def plan_label(db: Session, loc: Location, specs: list, for_update: bool = False) -> dict:
+    """specs = [{"lines": [{"item_id": .., "qty": ..}, ...]}, ...] -> plan. Never guesses: problems are listed."""
+    if not specs:
+        raise HTTPException(status_code=400, detail="Add at least one box. Nothing was changed.")
+    if len(specs) > MAX_BOXES:
+        raise HTTPException(status_code=400, detail=f"At most {MAX_BOXES} boxes at a time. Nothing was changed.")
+    items = rows_at(db, loc, for_update)
+    by_id = {i.id: i for i in items}
+    boxed = boxed_by_item(db, list(by_id))
+    coords = location_coords(loc)
+    wanted, boxes = {}, []
+    for n, spec in enumerate(specs, start=1):
+        errors, lines, seen = [], [], set()
+        raw_lines = (spec or {}).get("lines") or []
+        if not raw_lines:
+            errors.append("This box has no lines.")
+        if len(raw_lines) > MAX_BOX_LINES:
+            errors.append(f"At most {MAX_BOX_LINES} lines in one box.")
+        for raw in raw_lines[:MAX_BOX_LINES]:
+            try:
+                item_id = int(raw.get("item_id"))
+            except (TypeError, ValueError, AttributeError):
+                errors.append("A line has no stock row. Reload the spot.")
+                continue
+            row = by_id.get(item_id)
+            if row is None:
+                errors.append("A line's stock row is no longer active at this spot. Reload the spot.")
+                continue
+            style, color, size = _line_key(row)
+            name = f"{style} {color} {size}"
+            try:
+                qty = _int(raw.get("qty"), 1, MAX_QTY)
+                if qty is None:
+                    raise ValueError
+            except (TypeError, ValueError):
+                errors.append(f"{name}: pieces must be a whole number from 1 to {MAX_QTY}.")
+                continue
+            if item_id in seen:
+                errors.append(f"{name} is listed twice in this box. Put the pieces on one line.")
+                continue
+            seen.add(item_id)
+            _, brand, _ = classify_brand_and_part(style, row_pos=coords[0], section=coords[1])
+            if brand == "ALLBIRDS" or row.warehouse_part != "PART_2":
+                errors.append(f"{style} is an Allbirds style (Part 1). Allbirds stock is not boxed here.")
+                continue
+            wanted[item_id] = wanted.get(item_id, 0) + qty
+            lines.append({"item_id": item_id, "style": style, "color": color, "size": size, "qty": qty})
+        boxes.append({"box": n, "lines": lines, "summary": contents_summary(lines), "errors": errors})
+    problems = []
+    for item_id, qty in wanted.items():
+        row = by_id[item_id]
+        free = row.quantity - boxed.get(item_id, 0)
+        if qty > free:
+            style, color, size = _line_key(row)
+            problems.append(f"{style} {color} {size}: the boxes want {qty} pcs but only {max(free, 0)} of the row's "
+                            f"{row.quantity} pcs are not in a box yet.")
+    ok = not problems and not any(b["errors"] for b in boxes)
+    snapshot = [[b["box"], [[x["item_id"], x["qty"]] for x in b["lines"]]] for b in boxes]
+    rows_snap = [[i.id, boxed.get(i.id, 0)] for i in items]
+    return {"code": loc.code, "description": describe(loc), "boxes": boxes, "problems": problems,
+            "errors": sum(1 for b in boxes if b["errors"]), "box_count": len(boxes),
+            "pieces": sum(wanted.values()), "can_apply": ok,
+            "plan_hash": _plan_hash(loc, items, [snapshot, rows_snap])}
+
+
+def _next_number(db: Session) -> int:
+    return int(db.execute(text("SELECT nextval('box_number_seq')")).scalar())
+
+
+def apply_label(db: Session, code: str, specs: list, note: str, plan_hash: str, user_id: int) -> dict:
+    """Caller commits. Creates exactly the previewed boxes (state IN_STOCK at the spot) with a LABELLED event each.
+    No stock row changes and no stock movement: the pieces were already on the shelf."""
+    loc = find_location(db, code, for_update=True)   # one labelling / box change per spot at a time
+    plan = plan_label(db, loc, specs, for_update=True)
+    if plan["plan_hash"] != plan_hash:
+        raise HTTPException(status_code=409, detail="Stock or boxes at this spot changed since your preview. "
+                                                    "Preview again. Nothing was changed.")
+    if not plan["can_apply"]:
+        raise HTTPException(status_code=409, detail="The preview has problems to fix. Nothing was changed.")
+    note = (note or "").strip()[:200]
+    codes = []
+    for b in plan["boxes"]:
+        number = _next_number(db)
+        box = Box(code=f"LPN{number:08d}", number=number, source="SHELF", state="IN_STOCK", location_id=loc.id,
+                  created_by=user_id)
+        db.add(box)
+        db.flush()
+        for n, ln in enumerate(b["lines"], start=1):
+            db.add(BoxLine(box_id=box.id, line_no=n, item_id=ln["item_id"], style=ln["style"], color=ln["color"],
+                           size=ln["size"], qty=ln["qty"], created_by=user_id))
+        db.add(BoxEvent(box_id=box.id, event="LABELLED", to_location_id=loc.id, created_by=user_id,
+                        note=(f"Labelled at {loc.code}" + (f": {note}" if note else ""))))
+        codes.append(box.code)
+    db.flush()
+    return {"code": loc.code, "boxes": codes, "pieces": plan["pieces"]}
+
+
+# ------------------------------------------------------------------------------------------------- printing
+def boxes_for_print(db: Session, raw_codes: list, reason: str, user_id: int) -> tuple:
+    """Caller commits. Records LABEL_PRINTED (first print) or REPRINTED (needs a reason) per box, then returns
+    (box views, reprint flags) for the PDF. EMPTY boxes are refused. All or nothing."""
+    codes = []
+    for raw in raw_codes or []:
+        c = normalize_box_code(raw)
+        if c and c not in codes:
+            codes.append(c)
+    if not codes:
+        raise HTTPException(status_code=400, detail="No box numbers given.")
+    if len(codes) > MAX_PRINT:
+        raise HTTPException(status_code=400, detail=f"At most {MAX_PRINT} labels per print.")
+    bad = [c for c in codes if not BOX_CODE_RE.match(c)]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Not box numbers: {', '.join(bad[:10])}. Nothing was printed.")
+    boxes = {b.code: b for b in db.query(Box).filter(Box.code.in_(codes)).with_for_update()}
+    missing = [c for c in codes if c not in boxes]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"Unknown box(es): {', '.join(missing[:10])}. Nothing was printed.")
+    empty = [c for c in codes if boxes[c].state == "EMPTY"]
+    if empty:
+        raise HTTPException(status_code=409, detail=f"Empty box(es) are never relabelled: {', '.join(empty[:10])}. "
+                                                    "Nothing was printed.")
+    printed = _printed(db, [b.id for b in boxes.values()])
+    reprints = [c for c in codes if printed.get(boxes[c].id)]
+    reason = (reason or "").strip()[:200]
+    if reprints and not reason:
+        raise HTTPException(status_code=409, detail=(
+            f"Already printed: {', '.join(reprints[:10])}. A reprint needs a reason (e.g. label damaged). "
+            "Nothing was printed."))
+    views, flags = [], []
+    for c in codes:
+        b = boxes[c]
+        again = c in reprints
+        db.add(BoxEvent(box_id=b.id, event="REPRINTED" if again else "LABEL_PRINTED", created_by=user_id,
+                        note=reason if again else None))
+        views.append(box_view(db, b, with_events=False))
+        flags.append(again)
+    db.flush()
+    return views, flags

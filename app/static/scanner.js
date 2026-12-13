@@ -27,6 +27,21 @@ function acceptLocation(text) {
   return LOCATION_PATTERN.test(code) ? { value: code } : { hint: "That is not a location label. Scan the shelf label." };
 }
 
+// Box labels (app/boxes.py BOX_CODE_RE): "LPN" + 8 digits, e.g. LPN10000001.
+const BOX_PATTERN = /^LPN[0-9]{8}$/;
+
+function acceptBox(text) {
+  const code = normalizeScanText(text);
+  return BOX_PATTERN.test(code) ? { value: code } : { hint: "That is not a box label. Scan the LPN box label." };
+}
+
+// Lookup: a location label or a box label.
+function acceptLocationOrBox(text) {
+  const code = normalizeScanText(text);
+  return LOCATION_PATTERN.test(code) || BOX_PATTERN.test(code)
+    ? { value: code } : { hint: "Scan a location label or a box label." };
+}
+
 // zxing-wasm result -> the names used in this app.
 function formatName(format, symbologyIdentifier) {
   if (format === "Code128") return symbologyIdentifier === "]C1" ? "GS1-128" : "Code 128";
@@ -84,8 +99,9 @@ function describeCameraError(err, env) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { LOCATION_PATTERN, normalizeScanText, acceptLocation, formatName, scanBoxRect, makeConfirmer,
-                     nextCamera, describeCameraError, CONFIRM_MS, SCANNER_VENDOR };
+  module.exports = { LOCATION_PATTERN, BOX_PATTERN, normalizeScanText, acceptLocation, acceptBox, acceptLocationOrBox,
+                     formatName, scanBoxRect, makeConfirmer, nextCamera, describeCameraError, CONFIRM_MS,
+                     SCANNER_VENDOR };
 }
 
 // ---------------------------------------------------------------- browser part
@@ -329,6 +345,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       startCamera();
     }
 
-    return { open, close, acceptLocation };
+    return { open, close, acceptLocation, acceptBox, acceptLocationOrBox };
   })();
 }

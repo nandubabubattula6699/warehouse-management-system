@@ -1,5 +1,8 @@
-// Location lookup: /loc/<code> (from a label QR), the Scan button (camera), or a scanner gun / typed code. Read only.
+// Lookup: /loc/<code> (from an old label QR), the Scan button (camera), or a scanner gun / typed code. Read only.
+// A location code shows the spot, its stock rows and its boxes; a box number (LPN + 8 digits) shows that box.
 // Accepts a plain code or a link ending with the code. All values are shown with textContent.
+
+const BOX_RE = /^LPN[0-9]{8}$/;
 
 function codeFrom(raw) {
   const v = String(raw || "").trim().replace(/\/+$/, "");
@@ -13,44 +16,116 @@ function cell(tag, cls, txt) {
   return e;
 }
 
+// Inline display (not the hidden attribute): a Tailwind display class would override `hidden`.
+function show(id, on) {
+  const el = document.getElementById(id);
+  el.hidden = false;
+  el.style.display = on ? "" : "none";
+}
+
+function fail(text) {
+  show("result", false);
+  show("boxResult", false);
+  const msg = document.getElementById("message");
+  msg.textContent = text;
+  show("message", true);
+}
+
+function boxHead(summary) {
+  return summary.mixed ? `MIXED · ${summary.line_count} lines` : `${summary.style} · ${summary.color}`;
+}
+
+function sizesText(summary) {
+  return `${summary.size_parts.join(" · ")}  (total ${summary.total} pcs)`;
+}
+
+function renderLocation(data) {
+  document.getElementById("locCode").textContent = data.code;
+  const state = document.getElementById("locState");
+  state.textContent = data.active ? "Active" : "Deactivated";
+  state.className = "text-xs font-bold uppercase " + (data.active ? "text-emerald-400" : "text-red-400");
+  document.getElementById("locDesc").textContent = data.description;
+  const inBoxes = data.pieces_in_boxes ? `, ${data.pieces_in_boxes} of them in ${data.boxes.filter(b => b.state === "IN_STOCK").length} box(es)` : "";
+  document.getElementById("locTotals").textContent = data.rows
+    ? `${data.pieces} pcs in ${data.rows} row(s)${inBoxes}` : "No active stock rows at this location.";
+  const tbody = document.getElementById("locItems");
+  tbody.textContent = "";
+  data.items.forEach(i => {
+    const tr = cell("tr", "border-t border-slate-800" + (i.quantity === 0 ? " text-slate-500" : ""));
+    tr.appendChild(cell("td", "py-1 pr-3 font-mono", i.style));
+    tr.appendChild(cell("td", "pr-3", i.color));
+    tr.appendChild(cell("td", "pr-3", i.size));
+    tr.appendChild(cell("td", "text-right pr-3", i.pcs_per_box));
+    tr.appendChild(cell("td", "text-right pr-3 font-bold", i.quantity));
+    tr.appendChild(cell("td", "text-right", i.in_boxes || ""));
+    tbody.appendChild(tr);
+  });
+  const boxes = document.getElementById("locBoxes");
+  boxes.textContent = "";
+  (data.boxes || []).forEach(b => {
+    const row = cell("button", "block w-full text-left bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 hover:border-amber-500");
+    row.type = "button";
+    row.appendChild(cell("span", "font-mono font-black text-amber-400 mr-2", b.code));
+    if (b.state !== "IN_STOCK") row.appendChild(cell("span", "text-xs font-bold text-red-400 mr-2", b.state));
+    row.appendChild(cell("span", "font-semibold mr-2", boxHead(b.summary)));
+    row.appendChild(cell("span", "text-slate-400", sizesText(b.summary)));
+    row.addEventListener("click", () => lookup(b.code));
+    boxes.appendChild(row);
+  });
+  show("locBoxesWrap", (data.boxes || []).length > 0);
+  show("boxResult", false);
+  show("result", true);
+}
+
+function renderBox(data) {
+  document.getElementById("boxCode").textContent = data.code;
+  const state = document.getElementById("boxState");
+  state.textContent = data.state.replace("_", " ");
+  state.className = "text-xs font-bold uppercase " + (data.state === "IN_STOCK" ? "text-emerald-400" : "text-red-400");
+  document.getElementById("boxWhere").textContent = data.location
+    ? `${data.state === "MISSING" ? "Last seen at" : "At"} ${data.location} · ${data.location_description}`
+    : "No location (empty box).";
+  document.getElementById("boxHead").textContent = `${boxHead(data.summary)} · ${data.summary.total} pcs`;
+  const check = document.getElementById("boxCheck");
+  check.textContent = "";
+  data.check.forEach(t => check.appendChild(cell("div", "", "Check: " + t)));
+  show("boxCheck", data.check.length > 0);
+  const lines = document.getElementById("boxLines");
+  lines.textContent = "";
+  data.lines.forEach(l => {
+    const tr = cell("tr", "border-t border-slate-800");
+    tr.appendChild(cell("td", "py-1 pr-3 font-mono", l.style));
+    tr.appendChild(cell("td", "pr-3", l.color));
+    tr.appendChild(cell("td", "pr-3", l.size));
+    tr.appendChild(cell("td", "text-right font-bold", l.qty));
+    lines.appendChild(tr);
+  });
+  const events = document.getElementById("boxEvents");
+  events.textContent = "";
+  (data.events || []).forEach(e => {
+    const when = e.at ? new Date(e.at).toLocaleString() : "";
+    const where = [e.from ? `from ${e.from}` : "", e.to ? `to ${e.to}` : ""].filter(Boolean).join(" ");
+    events.appendChild(cell("div", "", [when, e.event.replace("_", " "), where, e.by ? `by ${e.by}` : "", e.note || ""]
+      .filter(Boolean).join(" · ")));
+  });
+  show("result", false);
+  show("boxResult", true);
+}
+
 async function lookup(raw) {
   const code = codeFrom(raw);
-  const msg = document.getElementById("message");
-  const result = document.getElementById("result");
-  msg.hidden = true;
+  show("message", false);
   if (!code) return;
   if (window.location.pathname !== `/loc/${code}`) history.replaceState(null, "", `/loc/${encodeURIComponent(code)}`);
+  const isBox = BOX_RE.test(code);
+  const url = isBox ? `/api/boxes/lookup?q=${encodeURIComponent(code)}` : `/api/locations/lookup?q=${encodeURIComponent(code)}`;
   try {
-    const res = await fetch(`/api/locations/lookup?q=${encodeURIComponent(code)}`);
+    const res = await fetch(url);
     const data = await res.json();
-    if (!res.ok) {
-      result.hidden = true;
-      msg.textContent = data.detail || "Lookup failed";
-      msg.hidden = false;
-      return;
-    }
-    document.getElementById("locCode").textContent = data.code;
-    const state = document.getElementById("locState");
-    state.textContent = data.active ? "Active" : "Deactivated";
-    state.className = "text-xs font-bold uppercase " + (data.active ? "text-emerald-400" : "text-red-400");
-    document.getElementById("locDesc").textContent = data.description;
-    document.getElementById("locTotals").textContent = data.rows
-      ? `${data.pieces} pcs in ${data.rows} row(s)` : "No active stock rows at this location.";
-    const tbody = document.getElementById("locItems");
-    tbody.textContent = "";
-    data.items.forEach(i => {
-      const tr = cell("tr", "border-t border-slate-800" + (i.quantity === 0 ? " text-slate-500" : ""));
-      tr.appendChild(cell("td", "py-1 pr-3 font-mono", i.style));
-      tr.appendChild(cell("td", "pr-3", i.color));
-      tr.appendChild(cell("td", "pr-3", i.size));
-      tr.appendChild(cell("td", "text-right pr-3", i.pcs_per_box));
-      tr.appendChild(cell("td", "text-right font-bold", i.quantity));
-      tbody.appendChild(tr);
-    });
-    result.hidden = false;
+    if (!res.ok) return fail(data.detail || "Lookup failed");
+    if (isBox) renderBox(data); else renderLocation(data);
   } catch (e) {
-    msg.textContent = "Lookup failed";
-    msg.hidden = false;
+    fail("Lookup failed");
   }
 }
 
@@ -62,11 +137,11 @@ document.getElementById("scanForm").addEventListener("submit", (ev) => {
   input.focus();
 });
 
-// Camera: the shared scanner (scanner.js) reads a location label (plain code or old link QR) and opens it here.
+// Camera: the shared scanner (scanner.js) reads a location label (plain code or old link QR) or a box label.
 document.getElementById("cameraBtn").addEventListener("click", () => {
   window.Scanner.open({
-    title: "Scan the location label",
-    accept: window.Scanner.acceptLocation,
+    title: "Scan a location or box label",
+    accept: window.Scanner.acceptLocationOrBox,
     onResult: code => lookup(code),
   });
 });

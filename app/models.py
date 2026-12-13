@@ -54,6 +54,105 @@ class LocationChange(Base):
     __table_args__ = (CheckConstraint(LOCATION_CHANGE_ACTIONS_CHECK, name="ck_location_changes_action"),)
 
 
+def _user_fk(nullable: bool):
+    return Column(Integer, ForeignKey("warehouse_users.id", ondelete="RESTRICT"), nullable=nullable)
+
+
+class Box(Base):
+    """
+    One physical carton (migration 0010): code "LPN" + 8 digits from box_number_seq (LPN10000001 ...).
+    state IN_STOCK / MISSING (both at a location) or EMPTY (final). source SHELF (labelled from shelf stock);
+    RECEIPT is reserved for receiving later. DB guard: never deleted; code / number / source / creator never change.
+    Boxes are a layer over the stock rows: the rows (inventory_items) stay the true quantities.
+    """
+    __tablename__ = "boxes"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    code = Column(String(11), nullable=False)
+    number = Column(Integer, nullable=False)
+    source = Column(String(10), nullable=False, server_default="SHELF")
+    state = Column(String(10), nullable=False, server_default="IN_STOCK")
+    location_id = Column(BigInteger, ForeignKey("locations.id", ondelete="RESTRICT"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_by = _user_fk(nullable=False)
+    updated_at = Column(DateTime(timezone=True), nullable=True)
+    updated_by = _user_fk(nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("code", name="uq_boxes_code"),
+        UniqueConstraint("number", name="uq_boxes_number"),
+        CheckConstraint("number BETWEEN 10000001 AND 99999999", name="ck_boxes_number"),
+        CheckConstraint("code = 'LPN' || lpad(number::text, 8, '0')", name="ck_boxes_code"),
+        CheckConstraint("source IN ('SHELF', 'RECEIPT')", name="ck_boxes_source"),
+        CheckConstraint("state IN ('IN_STOCK', 'MISSING', 'EMPTY')", name="ck_boxes_state"),
+        CheckConstraint("state = 'EMPTY' OR location_id IS NOT NULL", name="ck_boxes_location"),
+        CheckConstraint("(updated_at IS NULL) = (updated_by IS NULL)", name="ck_boxes_updated"),
+        Index("ix_boxes_location_id", "location_id"),
+        Index("ix_boxes_state", "state"),
+        Index("ix_boxes_created_by", "created_by"),
+        Index("ix_boxes_updated_by", "updated_by"),
+    )
+
+
+class BoxLine(Base):
+    """What is in a box: style / color / size / qty and the Part 2 stock row the pieces belong to (item_id).
+    Never deleted or edited (DB guard): a change marks the line replaced and adds a new one."""
+    __tablename__ = "box_lines"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    box_id = Column(BigInteger, ForeignKey("boxes.id", ondelete="RESTRICT"), nullable=False)
+    line_no = Column(Integer, nullable=False)
+    item_id = Column(Integer, ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=True)
+    style = Column(String(100), nullable=False)
+    color = Column(String(100), nullable=False)
+    size = Column(String(50), nullable=False)
+    qty = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_by = _user_fk(nullable=False)
+    replaced_at = Column(DateTime(timezone=True), nullable=True)
+    replaced_by = _user_fk(nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("box_id", "line_no", name="uq_box_lines_box_line"),
+        CheckConstraint("qty > 0", name="ck_box_lines_qty"),
+        CheckConstraint("line_no >= 1", name="ck_box_lines_line_no"),
+        CheckConstraint("(replaced_at IS NULL) = (replaced_by IS NULL)", name="ck_box_lines_replaced"),
+        *[CheckConstraint(f"{c} = upper(btrim({c})) AND {c} <> ''", name=f"ck_box_lines_{c}")
+          for c in ("style", "color", "size")],
+        Index("ix_box_lines_box_id", "box_id"),
+        Index("ix_box_lines_item_id", "item_id"),
+        Index("ix_box_lines_created_by", "created_by"),
+        Index("ix_box_lines_replaced_by", "replaced_by"),
+    )
+
+
+BOX_EVENTS = ("LABELLED", "LABEL_PRINTED", "REPRINTED", "MAPPED", "MOVED", "COUNTED", "FOUND", "MISSING",
+              "CONTENTS_CHANGED", "EMPTIED")
+
+
+class BoxEvent(Base):
+    """Append-only (DB trigger): every box action, who, when, from / to spot, note. A reprint needs a reason."""
+    __tablename__ = "box_events"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    box_id = Column(BigInteger, ForeignKey("boxes.id", ondelete="RESTRICT"), nullable=False)
+    event = Column(String(20), nullable=False)
+    from_location_id = Column(BigInteger, ForeignKey("locations.id", ondelete="RESTRICT"), nullable=True)
+    to_location_id = Column(BigInteger, ForeignKey("locations.id", ondelete="RESTRICT"), nullable=True)
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_by = _user_fk(nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("event IN (" + ", ".join(f"'{e}'" for e in BOX_EVENTS) + ")", name="ck_box_events_event"),
+        CheckConstraint("event <> 'REPRINTED' OR coalesce(btrim(note), '') <> ''", name="ck_box_events_reprint_reason"),
+        Index("ix_box_events_box_id", "box_id"),
+        Index("ix_box_events_created_by", "created_by"),
+        Index("ix_box_events_from_location_id", "from_location_id"),
+        Index("ix_box_events_to_location_id", "to_location_id"),
+    )
+
+
 class WarehouseLocation(Base):
     """
     Master physical location map for the 50,000+ sq ft warehouse:
