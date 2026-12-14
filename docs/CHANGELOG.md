@@ -1,5 +1,20 @@
 # Changelog
 
+## Move boxes, previews as cards, Count "No loose pieces" (branch `feature/move-and-ux`, not deployed)
+
+No migration.
+- `/move` Move boxes (ADMIN or MANAGER; dashboard button "Move"): scan a box, then the new spot (the camera asks
+  for the spot right after the box); preview shows one card per line, from -> to, with the pieces before / after on
+  both rows; apply. Same rules as a box moved by Map (`app/box_stock.py`): each line `MOVE_OUT` from its row,
+  `MOVE_IN` to the row at the new spot (same item and pcs per box, or a new row), box lines re-linked, box location
+  changes, event `MOVED`; a row left at 0 pcs is hidden with a `DEACTIVATE` movement. All boxes or nothing.
+  Refused: special and switched-off spots, MISSING / EMPTY / unknown boxes, boxes already at that spot, non-Part-2
+  (Allbirds) rows, an old row with fewer pieces than the box says, a stale preview. The spot stays set after Apply,
+  so the next box goes to the same spot. Movement reasons start "Move <spot>". `POST /api/move/preview`, `/apply`.
+- `/stock-scan`: the mode is shown big at the top (MAP amber, COUNT blue); Count has a "No loose pieces (all 0)"
+  button that puts 0 in every loose-pcs field (only when tapped; the count stays blind); previews are one card per
+  line / box (`preview_cards.js`) instead of wide tables. `stock_scan.js?v=3`.
+
 ## Boxes (LPN), part 2: Map and Count by box (branch `feature/boxes-map-count`, not deployed)
 
 No migration (uses the 0010 tables). Logic: `app/box_stock.py` (the Map / Count plans moved there from

@@ -21,6 +21,7 @@
   <main class="max-w-4xl mx-auto px-4 py-4 space-y-4">
     <p class="text-xs text-slate-400">Part 2 storage spots only (shelf, ground, wall). Allbirds stock is never changed here. Every change is a recorded stock movement under your name; nothing is deleted.</p>
 
+    <div id="modeBanner" class="rounded-2xl px-4 py-3 text-center text-2xl font-black tracking-widest"></div>
     <div class="flex gap-2">
       <button type="button" data-mode="map" class="mode-btn px-4 py-2 rounded-xl text-sm font-black">Map location</button>
       <button type="button" data-mode="count" class="mode-btn px-4 py-2 rounded-xl text-sm font-black">Count location</button>
@@ -59,7 +60,10 @@
       <!-- Count -->
       <div id="countPane" class="space-y-3" hidden>
         <div>
-          <h2 class="text-xs font-bold uppercase text-slate-300 mb-1">Loose pieces of every row (not in a scanned box; 0 if none)</h2>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+            <h2 class="text-xs font-bold uppercase text-slate-300">Loose pieces of every row (not in a scanned box; 0 if none)</h2>
+            <button type="button" id="noLooseBtn" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-lg text-xs font-semibold">No loose pieces (all 0)</button>
+          </div>
           <div id="countRows" class="space-y-2"></div>
         </div>
         <div>
@@ -94,6 +98,7 @@
   </main>
 
   <script src="/static/scanner.js?v=3"></script>
-  <script src="/static/stock_scan.js?v=2"></script>
+  <script src="/static/preview_cards.js?v=1"></script>
+  <script src="/static/stock_scan.js?v=3"></script>
 </body>
 </html>

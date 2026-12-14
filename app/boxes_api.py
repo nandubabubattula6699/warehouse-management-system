@@ -6,6 +6,9 @@
   POST /api/boxes/label/apply         create exactly the previewed boxes (no stock change, LABELLED events)
   POST /api/boxes/labels.pdf          print labels: first print recorded, a reprint needs a reason
   GET  /api/boxes/lookup?q=           one box: contents, spot, state, last events, check flags (any logged-in user)
+  GET  /move                          Move boxes page (ADMIN or MANAGER)
+  POST /api/move/preview              scanned boxes -> a spot: each line from -> to (changes nothing)
+  POST /api/move/apply                exactly the previewed move: MOVE_OUT / MOVE_IN, box location, MOVED event
 """
 import os
 from typing import Any, List, Optional
@@ -41,6 +44,14 @@ class LabelBoxesPayload(BaseModel):
     plan_hash: Optional[str] = None
 
 
+class MovePayload(BaseModel):
+    """Move: preview without plan_hash; apply with the preview's plan_hash."""
+    code: str = Field(..., max_length=200)                       # the new spot
+    boxes: List[str] = Field(default_factory=list, max_length=200)
+    note: Optional[str] = Field(None, max_length=150)
+    plan_hash: Optional[str] = None
+
+
 class PrintBoxLabelsPayload(BaseModel):
     codes: List[str] = Field(default_factory=list, max_length=500)
     reason: Optional[str] = Field(None, max_length=200)
@@ -58,6 +69,41 @@ def boxes_page(request: Request, db: Session = Depends(get_db)):
     if user.role not in ("ADMIN", "MANAGER"):
         return RedirectResponse(url="/", status_code=302)
     return FileResponse(os.path.join(STATIC_DIR, "boxes.html"))
+
+
+@router.get("/move", include_in_schema=False)
+def move_page(request: Request, db: Session = Depends(get_db)):
+    user = get_optional_user(request, db)
+    if not user:
+        return RedirectResponse(url="/login?next=/move", status_code=302)
+    if user.role not in ("ADMIN", "MANAGER"):
+        return RedirectResponse(url="/", status_code=302)
+    return FileResponse(os.path.join(STATIC_DIR, "move.html"))
+
+
+@router.post("/api/move/preview", dependencies=[Depends(require_supervisor)])
+def move_preview(payload: MovePayload, db: Session = Depends(get_db)):
+    from app.box_stock import plan_move
+    from app.stock_scan import find_location
+    return plan_move(db, find_location(db, payload.code), payload.boxes)
+
+
+@router.post("/api/move/apply")
+def move_apply(payload: MovePayload, db: Session = Depends(get_db), user: WarehouseUser = Depends(require_supervisor)):
+    from app.box_stock import apply_move
+    if not payload.plan_hash:
+        raise HTTPException(status_code=400, detail="Preview first. Nothing was changed.")
+    actor = ((user.full_name or "").strip() or user.username)[:100]   # same as main._actor_name
+    try:
+        result = apply_move(db, payload.code, payload.boxes, payload.note, payload.plan_hash, actor, user.id)
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="The move conflicts with existing data. Nothing was changed.")
+    return {"status": "ok", **result}
 
 
 @router.get("/api/boxes/spot", dependencies=[Depends(require_supervisor)])

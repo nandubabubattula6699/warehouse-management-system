@@ -47,8 +47,40 @@ function addScannedBox(list, raw) {
   return { list: [...list, code], hint: "" };
 }
 
+function boxSummaryText(summary) {
+  if (!summary) return "";
+  const head = summary.mixed ? `MIXED · ${summary.line_count} lines` : `${summary.style} · ${summary.color}`;
+  return `${head} · ${summary.size_parts.join(" · ")}`;
+}
+
+// Preview card for a Map / Count line: { title, badge, tone, fields, errors } (rendered by preview_cards.js).
+function lineCard(x, mode) {
+  const title = [x.style, x.color, x.size].filter(Boolean).join(" · ");
+  const badge = x.errors.length ? "fix" : ACTION_TEXT[x.action] || "";
+  const tone = x.errors.length ? "error" : x.goes_down || x.big ? "warn" : "ok";
+  const fields = mode === "map"
+    ? [["Pcs/box", x.pcs_per_box], ["Boxes", x.boxes], ["Qty", x.quantity], ["Row", x.before === null ? "" : `${x.before} → ${x.after}`]]
+    : [["Before", x.before], ["Boxes in", x.boxes_in || ""], ["Loose", x.loose], ["In boxes", x.in_boxes || ""],
+       ["Counted", x.counted], ["Difference", x.diff === null ? "" : signedDiff(x.diff) + (x.goes_down ? " ▼" : "") + (x.big ? " (admin)" : "")]];
+  return { title, badge, tone, fields, errors: x.errors };
+}
+
+// Preview card for a scanned box.
+function boxCard(b) {
+  return {
+    title: b.code, badge: b.errors.length ? "fix" : BOX_ACTION_TEXT[b.action] || "",
+    tone: b.errors.length ? "error" : b.action === "MOVE" || b.action === "FOUND" ? "info" : "ok",
+    fields: [["From", b.from || ""], ["Contents", boxSummaryText(b.summary)], ["Pcs", b.summary ? b.pieces : ""]],
+    errors: b.errors,
+  };
+}
+
+// "No loose pieces": the value every loose-pcs field gets (the person taps the button; nothing is filled otherwise).
+const NO_LOOSE = "0";
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { ACTION_TEXT, BOX_ACTION_TEXT, signedDiff, stockLinesFrom, qtyFromBoxes, addScannedBox };
+  module.exports = { ACTION_TEXT, BOX_ACTION_TEXT, signedDiff, stockLinesFrom, qtyFromBoxes, addScannedBox, lineCard,
+                     boxCard, boxSummaryText, NO_LOOSE };
 }
 
 // ---------------------------------------------------------------- browser part
@@ -72,6 +104,10 @@ if (typeof document !== "undefined" && document.getElementById("locForm")) {
 
   function setMode(m) {
     mode = m;
+    const banner = $("modeBanner");
+    banner.textContent = m === "map" ? "MAP · add stock" : "COUNT · blind count";
+    banner.className = "rounded-2xl px-4 py-3 text-center text-2xl font-black tracking-widest " +
+      (m === "map" ? "bg-amber-500 text-slate-950" : "bg-sky-600 text-white");
     document.querySelectorAll(".mode-btn").forEach(b => {
       b.className = "mode-btn px-4 py-2 rounded-xl text-sm font-black " +
         (b.dataset.mode === m ? "bg-amber-500 text-slate-950" : "bg-slate-800 text-slate-200 border border-slate-700");
@@ -138,11 +174,7 @@ if (typeof document !== "undefined" && document.getElementById("locForm")) {
     return t;
   }
 
-  function boxText(summary) {
-    if (!summary) return "";
-    const head = summary.mixed ? `MIXED · ${summary.line_count} lines` : `${summary.style} · ${summary.color}`;
-    return `${head} · ${summary.size_parts.join(" · ")}`;
-  }
+  const boxText = boxSummaryText;
 
   // ---------------------------------------------------------------- scanned boxes
   function renderScanned() {
@@ -240,28 +272,10 @@ if (typeof document !== "undefined" && document.getElementById("locForm")) {
     box.textContent = "";
     box.hidden = false;
     (p.problems || []).forEach(t => box.appendChild(el("div", "text-red-300 font-semibold", t)));
-    if (p.lines.length) {
-      const rows = p.lines.map(x => ({ ...x, _cls: x.errors.length ? "text-red-300" : x.goes_down ? "text-amber-300" : "" }));
-      const cols = mode === "map"
-        ? [["Action", x => ACTION_TEXT[x.action] || "fix", false], ["Style", x => x.style], ["Color", x => x.color],
-           ["Size", x => x.size], ["Pcs/box", x => x.pcs_per_box, true], ["Boxes", x => x.boxes || "", true],
-           ["Qty", x => x.quantity, true], ["Before", x => x.before, true], ["After", x => x.after, true],
-           ["", x => x.errors.join(" ")]]
-        : [["Action", x => ACTION_TEXT[x.action] || "fix"], ["Style", x => x.style], ["Color", x => x.color],
-           ["Size", x => x.size], ["Before", x => x.before, true], ["Boxes in", x => x.boxes_in || "", true],
-           ["Loose", x => x.loose, true], ["In boxes", x => x.in_boxes || "", true], ["Counted", x => x.counted, true],
-           ["Diff", x => signedDiff(x.diff) + (x.goes_down ? " ▼" : "") + (x.big ? " (admin)" : ""), true],
-           ["", x => x.errors.join(" ")]];
-      box.appendChild(el("div", "overflow-x-auto")).appendChild(table(cols, rows));
-    }
-    if ((p.boxes || []).length) {
-      box.appendChild(el("h3", "text-xs font-bold uppercase text-slate-300 pt-2", "Scanned boxes"));
-      const rows = p.boxes.map(b => ({ ...b, _cls: b.errors.length ? "text-red-300" : b.action === "MOVE" || b.action === "FOUND" ? "text-sky-300" : "" }));
-      box.appendChild(el("div", "overflow-x-auto")).appendChild(table([
-        ["Box", b => b.code], ["What happens", b => b.errors.length ? "fix" : BOX_ACTION_TEXT[b.action] || ""],
-        ["From", b => b.from || ""], ["Contents", b => boxText(b.summary)], ["Pcs", b => b.pieces, true],
-        ["", b => b.errors.join(" ")]], rows));
-    }
+    const cards = el("div", "grid gap-2 sm:grid-cols-2");
+    p.lines.forEach(x => cards.appendChild(window.PreviewCards.makeCard(lineCard(x, mode))));
+    (p.boxes || []).forEach(b => cards.appendChild(window.PreviewCards.makeCard(boxCard(b))));
+    if (cards.children.length) box.appendChild(cards);
     if ((p.not_scanned || []).length) {
       box.appendChild(el("h3", "text-xs font-bold uppercase text-amber-300 pt-2",
         `Recorded here, not scanned: ${p.not_scanned.length} box(es) will become MISSING`));
@@ -382,6 +396,10 @@ if (typeof document !== "undefined" && document.getElementById("locForm")) {
     title: "Scan the location label", accept: window.Scanner.acceptLocation, onResult: code => load(code) }));
   $("boxCameraBtn").addEventListener("click", scanBoxes);
   $("mapAddLine").addEventListener("click", () => { lineEditor($("mapLines"), true); invalidate(); });
+  $("noLooseBtn").addEventListener("click", () => {
+    $("countRows").querySelectorAll("input[data-item-id]").forEach(i => { i.value = NO_LOOSE; });
+    invalidate();
+  });
   $("countAddFound").addEventListener("click", () => { lineEditor($("foundLines"), false); invalidate(); });
   $("note").addEventListener("input", invalidate);
   document.querySelectorAll(".mode-btn").forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode)));
