@@ -228,6 +228,7 @@ class StockScanLine(BaseModel):
     size: Optional[str] = None
     pcs_per_box: Any = None
     quantity: Any = None
+    boxes: Any = None        # Map only: how many new boxes of pcs_per_box this line makes
 
 class StockScanCounted(BaseModel):
     item_id: Any = None
@@ -237,13 +238,16 @@ class StockScanMapPayload(BaseModel):
     """Map location: preview without plan_hash; apply with the preview's plan_hash."""
     code: str = Field(..., max_length=200)
     lines: List[StockScanLine] = []
+    boxes: List[str] = Field(default_factory=list, max_length=200)   # scanned box numbers
     note: Optional[str] = Field(None, max_length=150)
     plan_hash: Optional[str] = None
 
 class StockScanCountPayload(BaseModel):
-    """Count location: a count for every active row at the spot, plus found lines not on record."""
+    """Count location: loose pieces for every active row at the spot (counts[].counted), found lines not on record,
+    and the scanned boxes."""
     code: str = Field(..., max_length=200)
     counts: List[StockScanCounted] = []
     found: List[StockScanLine] = []
+    boxes: List[str] = Field(default_factory=list, max_length=200)   # every box scanned at the spot
     note: Optional[str] = Field(None, max_length=150)
     plan_hash: Optional[str] = None

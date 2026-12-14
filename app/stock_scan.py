@@ -1,5 +1,6 @@
 """
-Map location / Count location (/stock-scan, ADMIN or MANAGER): scan a Part 2 storage spot, then
+Shared helpers for Map location / Count location (/stock-scan, ADMIN or MANAGER). The Map and Count plans and their
+apply (with boxes) are in app/box_stock.py. Scan a Part 2 storage spot, then
   - Map:   add stock lines to it. Same style/color/size/pack size already active there -> pieces are added to that
            row (STOCK_IN); otherwise a new row (NEW_ENTRY). Never a duplicate row.
   - Count: blind count of every active row there (the counter sees no quantities until the preview), plus lines
@@ -17,9 +18,9 @@ from fastapi import HTTPException
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from app.location_engine import build_location_info, classify_brand_and_part
+from app.location_engine import classify_brand_and_part
 from app.location_labels import AREA_TEXT, describe, normalize_scan
-from app.models import InventoryItem, Location, StockMovement
+from app.models import InventoryItem, Location
 
 COUNT_MANAGER_LIMIT = 10      # pcs per line a MANAGER may change in a count; more needs an ADMIN
 MAX_LINES = 200
@@ -81,13 +82,19 @@ def _row_view(i: InventoryItem, with_qty: bool) -> dict:
 
 
 def location_view(db: Session, code: str, blind: bool) -> dict:
-    """Spot + its active rows. blind=True (count): no quantities and no totals."""
+    """Spot + its active rows. blind=True (count): no quantities, no totals and no box list (the counter scans every
+    box there). Map also gets the pieces in boxes per row and the boxes recorded here."""
+    from app.boxes import boxed_by_item, boxes_at   # app.boxes imports this module
     loc = find_location(db, code)
     items = rows_at(db, loc)
     out = {"code": loc.code, "description": describe(loc), "area": AREA_TEXT.get(loc.area),
            "rows": [_row_view(i, not blind) for i in items]}
     if not blind:
+        boxed = boxed_by_item(db, [i.id for i in items])
+        for r in out["rows"]:
+            r["in_boxes"] = boxed.get(r["id"], 0)
         out["pieces"] = sum(i.quantity for i in items)
+        out["boxes"] = boxes_at(db, loc)
     return out
 
 
@@ -143,203 +150,8 @@ def _check_count(n: int):
         raise HTTPException(status_code=400, detail=f"At most {MAX_LINES} lines at a time. Nothing was changed.")
 
 
-# ----------------------------------------------------------------------------------------------------- Map
-def plan_map(db: Session, loc: Location, raw_lines: list, for_update: bool = False) -> dict:
-    _check_count(len(raw_lines))
-    coords = location_coords(loc)
-    items = rows_at(db, loc, for_update)
-    lines, seen = [], set()
-    for raw in raw_lines:
-        line, errors = _clean_line(raw, coords)
-        line.update({"action": None, "item_id": None, "before": None, "after": None})
-        k = _key(line["style"], line["color"], line["size"]) + (line["pcs_per_box"],)
-        if line["style"] and k in seen:
-            errors.append("This line is listed twice. Put the pieces on one line.")
-        seen.add(k)
-        same = [i for i in items if _key(i.style, i.color, i.size) == k[:3]]
-        if not errors:
-            if line["pcs_per_box"] is not None:
-                hit = [i for i in same if i.pcs_per_box == line["pcs_per_box"]]
-            else:
-                hit = same
-            if len(hit) == 1:
-                row = hit[0]
-                line.update({"action": "ADD_TO_ROW", "item_id": row.id, "before": row.quantity,
-                             "after": row.quantity + line["quantity"], "pcs_per_box": row.pcs_per_box})
-            elif len(hit) > 1:
-                errors.append("This item is here with several pack sizes. Enter the pcs/box of the row to add to.")
-            elif same:
-                packs = ", ".join(str(i.pcs_per_box) if i.pcs_per_box else "none" for i in same)
-                errors.append(f"This item is already here with pcs/box {packs}. Use that pack size, or fix the row "
-                              f"on the Manage page first.")
-            else:
-                line.update({"action": "NEW_ROW", "before": 0, "after": line["quantity"]})
-        line["errors"] = errors
-        lines.append(line)
-    targets = [x["item_id"] for x in lines if x["item_id"]]
-    for x in lines:
-        if x["item_id"] and targets.count(x["item_id"]) > 1:
-            x["errors"].append("Two lines add to the same row. Put the pieces on one line.")
-    can = bool(lines) and not any(x["errors"] for x in lines)
-    return {"code": loc.code, "description": describe(loc), "lines": lines,
-            "errors": sum(1 for x in lines if x["errors"]), "pieces_added": sum(x["quantity"] or 0 for x in lines),
-            "can_apply": can, "plan_hash": _plan_hash(loc, items, lines)}
-
-
-# ----------------------------------------------------------------------------------------------------- Count
-def plan_count(db: Session, loc: Location, counts: list, found: list, for_update: bool = False) -> dict:
-    _check_count(len(counts) + len(found))
-    coords = location_coords(loc)
-    items = rows_at(db, loc, for_update)
-    by_id = {i.id: i for i in items}
-    problems, lines, counted_ids = [], [], set()
-    for c in counts:
-        errors = []
-        try:
-            item_id = int(c.get("item_id"))
-        except (TypeError, ValueError):
-            problems.append("A counted line has no row number. Reload the spot and count again.")
-            continue
-        row = by_id.get(item_id)
-        if not row:
-            problems.append("A counted row is no longer active at this spot. Reload the spot and count again.")
-            continue
-        if item_id in counted_ids:
-            problems.append(f"{row.style} {row.color} {row.size} was counted twice.")
-            continue
-        counted_ids.add(item_id)
-        try:
-            n = _int(c.get("counted"), 0, MAX_QTY)
-            if n is None:
-                errors.append("Enter the count (0 if none are there).")
-        except (TypeError, ValueError):
-            n = None
-            errors.append(f"The count must be a whole number from 0 to {MAX_QTY}.")
-        line = {"kind": "ROW", "item_id": row.id, "style": row.style, "color": row.color, "size": row.size,
-                "pcs_per_box": row.pcs_per_box, "before": row.quantity, "counted": n, "diff": None, "action": None}
-        if not errors:
-            line["diff"] = n - row.quantity
-            line["action"] = ("DEACTIVATE" if n == 0 and row.quantity == 0 else "SET_ZERO_DEACTIVATE" if n == 0
-                              else "NO_CHANGE" if n == row.quantity else "SET")
-        line["errors"] = errors
-        lines.append(line)
-    missing = [i for i in items if i.id not in counted_ids]
-    if missing:
-        problems.append(f"{len(missing)} row(s) at this spot were not counted (added since you started?). Reload the "
-                        f"spot and count again.")
-    seen = set()
-    for raw in found:
-        line, errors = _clean_line(raw, coords)
-        k = _key(line["style"], line["color"], line["size"])
-        if line["style"] and any(_key(i.style, i.color, i.size) == k for i in items):
-            errors.append("This item is already on record here: count it in the list above.")
-        elif line["style"] and k in seen:
-            errors.append("This found item is listed twice. Put the pieces on one line.")
-        seen.add(k)
-        lines.append({"kind": "FOUND", "item_id": None, "style": line["style"], "color": line["color"],
-                      "size": line["size"], "pcs_per_box": line["pcs_per_box"], "brand": line["brand"], "before": 0,
-                      "counted": line["quantity"], "diff": line["quantity"],
-                      "action": None if errors else "NEW_ROW", "errors": errors})
-    for x in lines:
-        x["goes_down"] = x["diff"] is not None and x["diff"] < 0
-        x["big"] = x["diff"] is not None and abs(x["diff"]) > COUNT_MANAGER_LIMIT
-    ok = not problems and not any(x["errors"] for x in lines)
-    changes = sum(1 for x in lines if x["action"] not in (None, "NO_CHANGE"))
-    return {"code": loc.code, "description": describe(loc), "lines": lines, "problems": problems,
-            "errors": sum(1 for x in lines if x["errors"]), "changes": changes,
-            "pieces_before": sum(x["before"] for x in lines if x["kind"] == "ROW"),
-            "pieces_counted": sum(x["counted"] or 0 for x in lines),
-            "needs_admin": any(x["big"] for x in lines), "limit": COUNT_MANAGER_LIMIT,
-            "ok": ok, "plan_hash": _plan_hash(loc, items, lines)}
-
-
-def count_can_apply(plan: dict, role: str) -> bool:
-    return plan["ok"] and plan["changes"] > 0 and (role == "ADMIN" or not plan["needs_admin"])
-
-
-# ----------------------------------------------------------------------------------------------------- apply
+# ----------------------------------------------------------------------------------------------------- reasons
 def _reason(kind: str, code: str, note: str, extra: str = "") -> str:
     text = f"{kind} {code}{extra}"
     note = (note or "").strip()
     return (f"{text}: {note}" if note else text)[:255]
-
-
-def _new_row(db: Session, loc: Location, line: dict, actor: str, reason: str) -> InventoryItem:
-    row_pos, section, level = location_coords(loc)
-    info = build_location_info(style=line["style"], row_pos=row_pos, section=section, level=level)
-    if info["warehouse_part"] != "PART_2" or info["brand"] == "ALLBIRDS":   # checked in the plan; never write Part 1
-        raise HTTPException(status_code=409, detail="Part 2 only. Nothing was changed.")
-    item = InventoryItem(
-        style=line["style"], brand=info["brand"], warehouse_part="PART_2", placement_type=info["placement_type"],
-        color=line["color"], size=line["size"], row_pos=info["row_pos"], section=info["section"],
-        level=info["level"], location_code=info["location_code"], location=info["location"],
-        pcs_per_box=line["pcs_per_box"], quantity=line["quantity"] if "quantity" in line else line["counted"],
-        location_id=loc.id, gender=None, is_active=True,
-    )
-    db.add(item)
-    db.flush()
-    db.add(StockMovement(item_id=item.id, style=item.style, change_amount=item.quantity, quantity_after=item.quantity,
-                         movement_type="NEW_ENTRY", reason=reason, staff_name=actor))
-    return item
-
-
-def _locked_plan(db: Session, code: str, plan_hash: str, make_plan):
-    loc = find_location(db, code, for_update=True)   # one apply per spot at a time
-    plan = make_plan(loc)
-    if plan["plan_hash"] != plan_hash:
-        raise HTTPException(status_code=409, detail="Stock at this spot changed since your preview. Preview again. "
-                                                    "Nothing was changed.")
-    return loc, plan
-
-
-def apply_map(db: Session, code: str, raw_lines: list, note: str, plan_hash: str, actor: str) -> dict:
-    """Caller commits."""
-    loc, plan = _locked_plan(db, code, plan_hash, lambda loc: plan_map(db, loc, raw_lines, for_update=True))
-    if not plan["can_apply"]:
-        raise HTTPException(status_code=409, detail="The preview has lines to fix. Nothing was changed.")
-    reason = _reason("Map", loc.code, note)
-    for line in plan["lines"]:
-        if line["action"] == "ADD_TO_ROW":
-            row = db.query(InventoryItem).filter(InventoryItem.id == line["item_id"]).with_for_update().one()
-            row.quantity = row.quantity + line["quantity"]
-            db.add(StockMovement(item_id=row.id, style=row.style, change_amount=line["quantity"],
-                                 quantity_after=row.quantity, movement_type="STOCK_IN", reason=reason,
-                                 staff_name=actor))
-        else:
-            _new_row(db, loc, line, actor, reason)
-    return {"code": loc.code, "lines": len(plan["lines"]), "pieces_added": plan["pieces_added"]}
-
-
-def apply_count(db: Session, code: str, counts: list, found: list, note: str, plan_hash: str, actor: str,
-                role: str) -> dict:
-    """Caller commits."""
-    loc, plan = _locked_plan(db, code, plan_hash, lambda loc: plan_count(db, loc, counts, found, for_update=True))
-    if not plan["ok"]:
-        raise HTTPException(status_code=409, detail="The preview has lines to fix. Nothing was changed.")
-    if plan["needs_admin"] and role != "ADMIN":
-        raise HTTPException(status_code=403, detail=f"A line differs by more than {COUNT_MANAGER_LIMIT} pcs: an admin "
-                                                    f"must apply this count. Nothing was changed.")
-    if not plan["changes"]:
-        raise HTTPException(status_code=409, detail="The count matches the records: nothing to change.")
-    reason = _reason("Count", loc.code, note)
-    for line in plan["lines"]:
-        action = line["action"]
-        if action == "NO_CHANGE":
-            continue
-        if action == "NEW_ROW":
-            _new_row(db, loc, line, actor, _reason("Count", loc.code, note, ", found (not on record)"))
-            continue
-        row = db.query(InventoryItem).filter(InventoryItem.id == line["item_id"]).with_for_update().one()
-        if action in ("SET", "SET_ZERO_DEACTIVATE"):
-            delta = line["counted"] - row.quantity
-            row.quantity = line["counted"]
-            db.add(StockMovement(item_id=row.id, style=row.style, change_amount=delta, quantity_after=row.quantity,
-                                 movement_type="SET_EXACT", reason=reason, staff_name=actor))
-        if action in ("SET_ZERO_DEACTIVATE", "DEACTIVATE"):
-            row.is_active = False
-            db.add(StockMovement(item_id=row.id, style=row.style, change_amount=0, quantity_after=0,
-                                 movement_type="DEACTIVATE",
-                                 reason=_reason("Count", loc.code, note, ", counted 0 (row hidden, history kept)"),
-                                 staff_name=actor))
-    return {"code": loc.code, "changes": plan["changes"], "pieces_before": plan["pieces_before"],
-            "pieces_counted": plan["pieces_counted"]}

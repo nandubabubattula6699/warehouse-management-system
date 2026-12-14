@@ -902,20 +902,22 @@ def stock_scan_location(code: str = Query(..., max_length=200), mode: str = Quer
 
 @app.post("/api/stock-scan/map/preview", dependencies=SUPERVISOR_ONLY)
 def stock_scan_map_preview(payload: StockScanMapPayload, db: Session = Depends(get_db)):
-    from app.stock_scan import find_location, plan_map
-    return plan_map(db, find_location(db, payload.code), [x.model_dump() for x in payload.lines])
+    from app.box_stock import plan_map
+    from app.stock_scan import find_location
+    return plan_map(db, find_location(db, payload.code), [x.model_dump() for x in payload.lines], payload.boxes)
 
 
 @app.post("/api/stock-scan/map/apply")
 def stock_scan_map_apply(payload: StockScanMapPayload, db: Session = Depends(get_db),
                          user: WarehouseUser = Depends(require_supervisor)):
-    """Exactly the previewed lines: STOCK_IN to the same row or a NEW_ENTRY row, each a movement by this user."""
-    from app.stock_scan import apply_map
+    """Exactly the previewed plan: typed lines STOCK_IN to the same row or a NEW_ENTRY row (plus any new boxes), scanned
+    boxes moved here (MOVE_OUT / MOVE_IN) or found (STOCK_IN). Each a movement / box event by this user."""
+    from app.box_stock import apply_map
     if not payload.plan_hash:
         raise HTTPException(status_code=400, detail="Preview first. Nothing was changed.")
     try:
-        result = apply_map(db, payload.code, [x.model_dump() for x in payload.lines], payload.note,
-                           payload.plan_hash, _actor_name(user))
+        result = apply_map(db, payload.code, [x.model_dump() for x in payload.lines], payload.boxes, payload.note,
+                           payload.plan_hash, _actor_name(user), user.id)
         db.commit()
     except HTTPException:
         db.rollback()
@@ -929,24 +931,26 @@ def stock_scan_map_apply(payload: StockScanMapPayload, db: Session = Depends(get
 @app.post("/api/stock-scan/count/preview")
 def stock_scan_count_preview(payload: StockScanCountPayload, db: Session = Depends(get_db),
                              user: WarehouseUser = Depends(require_supervisor)):
-    from app.stock_scan import count_can_apply, find_location, plan_count
+    from app.box_stock import count_can_apply, plan_count
+    from app.stock_scan import find_location
     plan = plan_count(db, find_location(db, payload.code), [x.model_dump() for x in payload.counts],
-                      [x.model_dump() for x in payload.found])
+                      [x.model_dump() for x in payload.found], payload.boxes)
     return {**plan, "can_apply": count_can_apply(plan, (user.role or "").upper())}
 
 
 @app.post("/api/stock-scan/count/apply")
 def stock_scan_count_apply(payload: StockScanCountPayload, db: Session = Depends(get_db),
                            user: WarehouseUser = Depends(require_supervisor)):
-    """Exactly the previewed count: SET_EXACT per changed row, rows counted 0 deactivated, found lines NEW_ENTRY.
-    A line off by more than COUNT_MANAGER_LIMIT pcs needs an ADMIN."""
-    from app.stock_scan import apply_count
+    """Exactly the previewed count: scanned boxes moved here / found first, then SET_EXACT per changed row (rows
+    counted 0 deactivated), found lines NEW_ENTRY, unscanned boxes MISSING. A line whose set-to-count difference is
+    more than COUNT_MANAGER_LIMIT pcs needs an ADMIN."""
+    from app.box_stock import apply_count
     if not payload.plan_hash:
         raise HTTPException(status_code=400, detail="Preview first. Nothing was changed.")
     try:
         result = apply_count(db, payload.code, [x.model_dump() for x in payload.counts],
-                             [x.model_dump() for x in payload.found], payload.note, payload.plan_hash,
-                             _actor_name(user), (user.role or "").upper())
+                             [x.model_dump() for x in payload.found], payload.boxes, payload.note, payload.plan_hash,
+                             _actor_name(user), (user.role or "").upper(), user.id)
         db.commit()
     except HTTPException:
         db.rollback()

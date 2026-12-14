@@ -1,5 +1,38 @@
 # Changelog
 
+## Boxes (LPN), part 2: Map and Count by box (branch `feature/boxes-map-count`, not deployed)
+
+No migration (uses the 0010 tables). Logic: `app/box_stock.py` (the Map / Count plans moved there from
+`app/stock_scan.py`; typed lines without boxes behave exactly as before).
+- Map (`/stock-scan`): after the spot, scan boxes (camera keeps scanning until Cancel, or scanner gun / typed).
+  - A box IN_STOCK at this spot: "already here", nothing changes.
+  - A box IN_STOCK at another spot: moved here. Each line `MOVE_OUT` from its row there and `MOVE_IN` to the row here
+    (same style / color / size / pcs per box, or a new row); refused if that row has fewer pieces than the boxes say.
+    A row left at 0 pcs is hidden with a `DEACTIVATE` movement (history kept). Box lines re-linked (old lines marked replaced, never
+    edited); event `MOVED` from / to.
+  - A MISSING box: found; its pieces come back (`STOCK_IN` "box found"); state IN_STOCK; event `FOUND`.
+  - EMPTY, unknown or twice-scanned boxes are refused.
+  - New "Boxes" field next to Pcs/box: Qty fills in as Boxes x Pcs/box (still editable for loose pieces on top); the
+    line makes that many new boxes of Pcs/box each (event `MAPPED`), with "Print n box label(s)" right after Apply.
+  - "Here now" shows pieces in boxes per row and the boxes at the spot; the preview shows Boxes per line and every
+    scanned box with what happens to it.
+- Count (`/stock-scan`): scan every box at the spot and type the loose pieces of every row (blind: no quantities and
+  no box list before the preview). Per row: counted = loose + the scanned boxes' pieces.
+  - A scanned box recorded at another spot is first moved here (`MOVE_OUT` / `MOVE_IN`); a MISSING box that turns up
+    comes back (`STOCK_IN`). Then each changed row is set to the count (`SET_EXACT`); rows counted 0 are hidden
+    (history kept). The manager limit (10 pcs per line) applies to that set-to-count difference only.
+  - IN_STOCK boxes recorded here but not scanned become MISSING (event `MISSING`); their pieces are not counted, so a
+    missing box bigger than 10 pcs needs an admin. Scanned boxes get a `COUNTED` event.
+  - "Confirm count": when nothing changes but boxes were scanned, Apply still records a `COUNTED` event on every
+    scanned box (no stock movement), so the spot has a "last counted" record. Nothing changed and no box scanned:
+    nothing to record (as before).
+  - The preview lists before / boxes in / loose / in boxes / counted / difference per row, every scanned box, and the
+    boxes that will become MISSING.
+- Apply locks the spot, its rows, the scanned boxes, the boxes recorded there and the rows the boxes come from, and
+  refuses if anything changed since the preview. Every stock change is a movement with the logged-in user; every box
+  change a box event with the user. Nothing is deleted; Allbirds and special / deactivated spots are refused.
+- `stock_scan.js?v=2`.
+
 ## Boxes (LPN), part 1: Label boxes, 4x2 box labels, Lookup by box (branch `feature/boxes`, not deployed)
 
 - Migration `0010` (after `0004a`), add-only, changes no existing row:
