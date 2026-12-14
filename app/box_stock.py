@@ -188,7 +188,9 @@ def _relink(e):
 
 
 # ================================================================================================= Map
-def _plan_map(db, loc: Location, raw_lines: list, raw_boxes: list, for_update: bool = False) -> dict:
+def _plan_map(db, loc: Location, raw_lines: list, raw_boxes: list, for_update: bool = False,
+              move_only: bool = False) -> dict:
+    """move_only (the Move screen): scanned boxes only; a box already here or MISSING is refused."""
     _check_count(len(raw_lines))
     coords = location_coords(loc)
     items = rows_at(db, loc, for_update)
@@ -247,7 +249,12 @@ def _plan_map(db, loc: Location, raw_lines: list, raw_boxes: list, for_update: b
     blines, src_rows = _box_lines_and_rows(db, boxes, for_update)
     out = defaultdict(int)
     for e in entries:
-        if e["status"] == "HERE":
+        if move_only and e["status"] == "HERE":
+            e["errors"].append("This box is already at this spot.")
+        elif move_only and e["status"] == "MISSING":
+            e["errors"].append(f"This box is MISSING (last recorded at {e['from']}). Scan it with Map or Count at "
+                               f"the spot where it is: its pieces come back there.")
+        elif e["status"] == "HERE":
             e["action"] = "ALREADY_HERE"
         elif e["status"]:
             _route_box(e, blines[e["box"].id], src_rows, here_ids, items, newrows, out)
@@ -288,6 +295,27 @@ def _plan_map(db, loc: Location, raw_lines: list, raw_boxes: list, for_update: b
     errors = sum(1 for x in lines if x["errors"]) + sum(1 for e in entries if e["errors"])
     changes = sum(1 for x in lines if not x["errors"]) + len(box_ops)
     pub_boxes = [_box_public(e, blines.get(e["box"].id, []) if e["box"] else []) for e in entries]
+    # each moved line, from -> to, with the pieces before / after on both rows (in apply order)
+    left = {r.id: r.quantity for r in src_rows.values()}
+    now = dict(before)
+    for x in lines:
+        t = x["item_id"] or x.get("_target")
+        if not x["errors"] and t is not None:
+            now[t] = now.get(t, 0) + x["quantity"]
+    for e, pub in zip(entries, pub_boxes):
+        pub["moves"] = []
+        if e["errors"] or e.get("action") != "MOVE":
+            continue
+        for src, target, qty, key in e["moves"]:
+            row = src_rows[src]
+            to_before = now.get(target, 0)
+            left[src] -= qty
+            now[target] = to_before + qty
+            pub["moves"].append({"style": key[0], "color": key[1], "size": key[2], "qty": qty, "from": e["from"],
+                                 "from_before": left[src] + qty, "from_after": left[src],
+                                 "hides_row": left[src] == 0, "to": loc.code, "to_before": to_before,
+                                 "to_after": now[target], "new_row": isinstance(target, tuple),
+                                 "pcs_per_box": row.pcs_per_box})
     snap = _box_snap(boxes, blines, src_rows)
     pub_lines = [{k: v for k, v in x.items() if not k.startswith("_")} for x in lines]
     plan = {"code": loc.code, "description": describe(loc), "lines": pub_lines, "boxes": pub_boxes,
@@ -308,6 +336,20 @@ def public(plan: dict) -> dict:
 
 def plan_map(db, loc: Location, raw_lines: list, raw_boxes=None) -> dict:
     return public(_plan_map(db, loc, raw_lines, raw_boxes or []))
+
+
+def plan_move(db, loc: Location, raw_boxes: list) -> dict:
+    """Move screen: the scanned boxes to this spot. Same rules as a box moved by Map."""
+    if not raw_boxes:
+        raise HTTPException(status_code=400, detail="Scan at least one box. Nothing was changed.")
+    return public(_plan_map(db, loc, [], raw_boxes, move_only=True))
+
+
+def apply_move(db, code: str, raw_boxes: list, note: str, plan_hash: str, actor: str, user_id: int) -> dict:
+    """Caller commits. All or nothing."""
+    if not raw_boxes:
+        raise HTTPException(status_code=400, detail="Scan at least one box. Nothing was changed.")
+    return apply_map(db, code, [], raw_boxes, note, plan_hash, actor, user_id, kind="Move")
 
 
 # ================================================================================================= Count
@@ -601,20 +643,22 @@ def _event_note(kind, loc, note, confirm=False):
 
 
 def apply_map(db, code: str, raw_lines: list, raw_boxes: list, note: str, plan_hash: str, actor: str,
-              user_id: int) -> dict:
-    """Caller commits."""
-    loc, plan = _locked(db, code, plan_hash, lambda loc: _plan_map(db, loc, raw_lines, raw_boxes, for_update=True))
+              user_id: int, kind: str = "Map") -> dict:
+    """Caller commits. kind "Move" = the Move screen (boxes only, no MISSING / already-here boxes)."""
+    move_only = kind == "Move"
+    loc, plan = _locked(db, code, plan_hash, lambda loc: _plan_map(db, loc, raw_lines, raw_boxes, for_update=True,
+                                                                    move_only=move_only))
     if not plan["can_apply"]:
         raise HTTPException(status_code=409, detail="The preview has lines to fix. Nothing was changed.")
     note = (note or "").strip()
-    w = _Writer(db, loc, plan["_newrows"], actor, user_id, note, "Map")
+    w = _Writer(db, loc, plan["_newrows"], actor, user_id, note, kind)
     for op in plan["_ops"]:
         if op[0] == "OUT":
             w.out(op[1], op[2], op[3])
         else:
             w.add(op[1], op[2], op[3], op[4])
     db.flush()
-    text = _event_note("Map", loc, note[:150])
+    text = _event_note(kind, loc, note[:150])
     for op in plan["_box_ops"]:
         w.box(op, text)
     made = []

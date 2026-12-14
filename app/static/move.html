@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Alexander Warehouse OS - Move boxes</title>
+  <link rel="shortcut icon" href="/favicon.ico?v=36.0">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=36.0">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=36.0">
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <header class="bg-slate-900 border-b border-slate-800 px-4 py-3 flex items-center justify-between gap-3">
+    <h1 class="text-base font-black tracking-wider uppercase text-white">Move boxes</h1>
+    <div class="flex gap-2">
+      <a href="/loc" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl text-xs font-semibold">Lookup</a>
+      <a href="/" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl text-xs font-semibold">Dashboard</a>
+    </div>
+  </header>
+
+  <main class="max-w-3xl mx-auto px-4 py-4 space-y-4">
+    <div class="rounded-2xl px-4 py-3 text-center text-2xl font-black tracking-widest bg-emerald-500 text-slate-950">MOVE · box → spot</div>
+    <p class="text-xs text-slate-400">Scan the box, then the new spot. Part 2 storage spots only; Allbirds is never moved here. Each line is a recorded
+      stock movement under your name (out of the old row, into the row at the new spot); nothing is deleted. A row left at 0 pcs is hidden, history kept.</p>
+
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+      <h2 class="text-xs font-bold uppercase text-slate-300">1 · Box</h2>
+      <form id="boxForm" class="flex gap-2" autocomplete="off">
+        <input id="boxInput" type="text" placeholder="Scan or type a box number, e.g. LPN10000001"
+               class="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 py-3 text-base font-mono uppercase">
+        <button type="submit" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 rounded-xl text-xs font-semibold">Add</button>
+        <button type="button" id="boxCameraBtn" class="bg-sky-600 hover:bg-sky-500 text-white font-black px-4 rounded-xl text-sm">Scan box</button>
+      </form>
+      <div id="boxHint" class="text-xs text-amber-300"></div>
+      <div id="boxList" class="flex flex-wrap gap-2"></div>
+    </section>
+
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+      <h2 class="text-xs font-bold uppercase text-slate-300">2 · New spot</h2>
+      <form id="spotForm" class="flex gap-2" autocomplete="off">
+        <input id="spotInput" type="text" placeholder="Scan or type the new location, e.g. R91-S2-L1"
+               class="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 py-3 text-base font-mono uppercase">
+        <button type="submit" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 rounded-xl text-xs font-semibold">Set</button>
+        <button type="button" id="spotCameraBtn" class="bg-sky-600 hover:bg-sky-500 text-white font-black px-4 rounded-xl text-sm">Scan spot</button>
+      </form>
+      <div id="spotCode" class="text-3xl font-black font-mono text-amber-400"></div>
+    </section>
+
+    <div class="flex flex-wrap items-center gap-2">
+      <input id="note" type="text" maxlength="150" placeholder="Note (optional, goes into every movement's reason)"
+             class="flex-1 min-w-[12rem] bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+      <button type="button" id="previewBtn" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-4 py-3 rounded-lg text-sm">Preview (changes nothing)</button>
+      <button type="button" id="applyBtn" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-4 py-3 rounded-lg text-sm disabled:opacity-40" disabled>Apply move</button>
+    </div>
+    <div id="message" class="text-sm text-red-300" hidden></div>
+    <div id="preview" class="space-y-2 text-sm" hidden></div>
+  </main>
+
+  <script src="/static/scanner.js?v=3"></script>
+  <script src="/static/preview_cards.js?v=1"></script>
+  <script src="/static/move.js?v=1"></script>
+</body>
+</html>
