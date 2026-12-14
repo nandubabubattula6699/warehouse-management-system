@@ -46,9 +46,11 @@
         <div>
           <h2 class="text-xs font-bold uppercase text-slate-300 mb-1">Here now</h2>
           <div id="mapRows" class="overflow-x-auto"></div>
+          <div id="mapBoxes" class="mt-2 space-y-1 text-sm"></div>
         </div>
         <div>
           <h2 class="text-xs font-bold uppercase text-slate-300 mb-1">Add stock</h2>
+          <p class="text-[11px] text-slate-400 mb-1">Boxes + Pcs/box: Qty fills in as Boxes x Pcs/box and that many new box labels are made (add loose pieces to Qty). Leave Boxes empty for loose pieces only.</p>
           <div id="mapLines" class="space-y-2"></div>
           <button type="button" id="mapAddLine" class="mt-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-lg text-xs font-semibold">+ Line</button>
         </div>
@@ -57,7 +59,7 @@
       <!-- Count -->
       <div id="countPane" class="space-y-3" hidden>
         <div>
-          <h2 class="text-xs font-bold uppercase text-slate-300 mb-1">Count every row (0 if none are there)</h2>
+          <h2 class="text-xs font-bold uppercase text-slate-300 mb-1">Loose pieces of every row (not in a scanned box; 0 if none)</h2>
           <div id="countRows" class="space-y-2"></div>
         </div>
         <div>
@@ -65,6 +67,20 @@
           <div id="foundLines" class="space-y-2"></div>
           <button type="button" id="countAddFound" class="mt-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-lg text-xs font-semibold">+ Found line</button>
         </div>
+      </div>
+
+      <!-- Boxes (Map and Count) -->
+      <div id="boxPane" class="space-y-2">
+        <h2 class="text-xs font-bold uppercase text-slate-300">Scan boxes</h2>
+        <p id="boxHelp" class="text-[11px] text-slate-400"></p>
+        <form id="boxForm" class="flex gap-2" autocomplete="off">
+          <input id="boxInput" type="text" placeholder="Scan or type a box number, e.g. LPN10000001"
+                 class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono uppercase">
+          <button type="submit" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 rounded-lg text-xs font-semibold">Add</button>
+          <button type="button" id="boxCameraBtn" class="bg-sky-600 hover:bg-sky-500 text-white font-black px-3 rounded-lg text-xs">Scan boxes</button>
+        </form>
+        <div id="boxHint" class="text-xs text-amber-300"></div>
+        <div id="boxList" class="flex flex-wrap gap-2"></div>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
@@ -78,6 +94,6 @@
   </main>
 
   <script src="/static/scanner.js?v=3"></script>
-  <script src="/static/stock_scan.js?v=1"></script>
+  <script src="/static/stock_scan.js?v=2"></script>
 </body>
 </html>
