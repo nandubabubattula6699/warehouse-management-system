@@ -55,6 +55,8 @@ class MovePayload(BaseModel):
 class PrintBoxLabelsPayload(BaseModel):
     codes: List[str] = Field(default_factory=list, max_length=500)
     reason: Optional[str] = Field(None, max_length=200)
+    size: Optional[str] = Field(None, max_length=20)      # "4x2" (default) or "6240" (Avery sheet)
+    start: Optional[Any] = None                           # Avery 6240: first label position 1-30
 
 
 def _specs(payload: LabelBoxesPayload) -> list:
@@ -140,16 +142,26 @@ def label_apply(payload: LabelBoxesPayload, db: Session = Depends(get_db),
 @router.post("/api/boxes/labels.pdf")
 def box_labels_pdf(payload: PrintBoxLabelsPayload, db: Session = Depends(get_db),
                    user: WarehouseUser = Depends(require_supervisor)):
-    from app.box_labels import build_box_labels_pdf
+    from app.box_labels import BOX_LABEL_SIZES, build_box_labels_pdf
     from app.boxes import boxes_for_print
+    from app.label_sheets import parse_start
+    size = "".join(str(payload.size or "4x2").split()).lower().replace("avery", "")
+    if size not in BOX_LABEL_SIZES:
+        raise HTTPException(status_code=400, detail=f"Label size must be one of {', '.join(BOX_LABEL_SIZES)}.")
+    try:
+        start = parse_start(payload.start)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if start != 1 and size != "6240":
+        raise HTTPException(status_code=400, detail="Start position is only for Avery 6240 sheets.")
     try:
         views, flags = boxes_for_print(db, payload.codes, payload.reason, user.id)
-        pdf = build_box_labels_pdf(views, flags)
+        pdf = build_box_labels_pdf(views, flags, size=size, start=start)   # before commit: a failure records nothing
         db.commit()
     except HTTPException:
         db.rollback()
         raise
-    name = views[0]["code"] if len(views) == 1 else f"{len(views)}_boxes"
+    name = (views[0]["code"] if len(views) == 1 else f"{len(views)}_boxes") + ("_avery6240" if size == "6240" else "")
     return Response(content=pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="box_labels_{name}.pdf"',
                              "Cache-Control": "no-store"})

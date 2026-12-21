@@ -18,9 +18,8 @@ an Allbirds row.
 
 | Variable | Staging | Production |
 |---|---|---|
-| `LOCATION_LABEL_BASE_URL` | **Set it to the staging address** (e.g. `https://<staging>.up.railway.app`), so QR codes printed from staging open staging. | Leave unset: the default is `https://alexander-warehouse.up.railway.app`. |
-| `LOCATION_LABEL_SIZE` | unset (4x6) | unset (4x6); `4x2` for the compact label |
-| `LOCATION_LABEL_QR` | unset (link ending with the code) | unset |
+| `LOCATION_LABEL_SIZE` | unset (4x6) | unset (4x6); `4x2` or `6240` (Avery sheet) as the default size. The size can also be chosen per print. |
+| `LOCATION_LABEL_BASE_URL`, `LOCATION_LABEL_QR` | no longer read (branch `feature/labels-and-spots`: location labels are Code 128 only, no QR). Remove them if set. | same |
 | `PART2_LOCATIONS_ENFORCED` | **unset until D2 is done**, then `1` | **unset until D2 is done**, then `1` |
 
 `PART2_LOCATIONS_ENFORCED` must stay off until the locations exist and the stock is linked: before that, every Part 2
@@ -31,7 +30,7 @@ write would be refused. While it is off, writes still link to the spot automatic
 1. **Bring staging to `main`.** Staging runs `phase-1b-a` (0002) with older data (2026-11-21) and its own Part 2
    duplicates. Deactivate those duplicates in the app first (0003 refuses otherwise), then switch the staging branch to
    `main` and check the log for `Running upgrade 0002 -> 0003`.
-2. **Set `LOCATION_LABEL_BASE_URL`** to the staging address. Leave `PART2_LOCATIONS_ENFORCED` unset.
+2. Leave `PART2_LOCATIONS_ENFORCED` unset. (`LOCATION_LABEL_BASE_URL` was needed only for the QR, which location labels no longer have.)
 3. **Switch the staging branch to `feature/part2-locations`.** Log: `Running upgrade 0003 -> 0004`, then
    `Schema at migration 0004`.
 4. `/locations`: import `C:\WMS-backups\part2_row_sizes_2026-11-26.xlsx` (preview: 1,377 spots, no problems) → apply.

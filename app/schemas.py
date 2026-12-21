@@ -221,6 +221,28 @@ class UnlinkApplyPayload(BaseModel):
     run: Optional[str] = None
     code: Optional[str] = None
 
+class SpotAddPayload(BaseModel):
+    """Add spots (/locations): a row number (or WALL) and its new size; numbers are checked in app/location_spots.py.
+    Preview without plan_hash; apply with the preview's plan_hash."""
+    row: str = Field(..., max_length=10)
+    shelf_sections: Any = None
+    shelf_levels: Any = None
+    ground_front: Any = None
+    ground_back: Any = None
+    wall_front: Any = None
+    wall_back: Any = None
+    note: Optional[str] = Field(None, max_length=150)
+    plan_hash: Optional[str] = None
+
+
+class SpotSwitchPayload(BaseModel):
+    """Switch spots off (on=false) or on: codes and ranges as in 'print many'. Apply needs plan_hash and a reason."""
+    codes: str = Field(..., max_length=5000)
+    on: bool = False
+    reason: Optional[str] = Field(None, max_length=150)
+    plan_hash: Optional[str] = None
+
+
 class StockScanLine(BaseModel):
     """A typed stock line (Map, or a found line in Count). Numbers are checked in app/stock_scan.py (never guessed)."""
     style: Optional[str] = None

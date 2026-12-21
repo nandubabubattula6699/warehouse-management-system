@@ -171,6 +171,25 @@ def test_first_print_then_reprint_only_with_a_reason(manager, db, spots):
     assert events == [("LABELLED", "Labelled at R3-S5-L2"), ("LABEL_PRINTED", None), ("REPRINTED", "label torn")]
 
 
+def test_print_on_avery_6240_sheet_with_start_position(manager, db, spots):
+    a = p2(db, "VDBP-039", 24)
+    label(manager, {"code": "R3-S5-L2", "boxes": [one(a, 12), one(a, 12)]})
+    for bad in ({"size": "4x6"}, {"size": "6240", "start": 31}, {"size": "6240", "start": "x"},
+                {"size": "4x2", "start": 3}):
+        r = manager.post("/api/boxes/labels.pdf", json={"codes": ["LPN10000001"], **bad})
+        assert r.status_code == 400, bad
+    db.expire_all()
+    assert db.query(BoxEvent).filter(BoxEvent.event != "LABELLED").count() == 0     # refused: nothing recorded
+    r = manager.post("/api/boxes/labels.pdf", json={"codes": ["LPN10000001", "LPN10000002"], "size": "6240",
+                                                     "start": 30})
+    assert r.status_code == 200 and r.content.startswith(b"%PDF") and b"/MediaBox [ 0 0 612 792 ]" in r.content
+    assert "avery6240" in r.headers["content-disposition"]
+    from tests.label_pdf_reader import page_streams
+    assert len(page_streams(r.content)) == 2                                          # position 30, then sheet 2
+    db.expire_all()
+    assert db.query(BoxEvent).filter(BoxEvent.event == "LABEL_PRINTED").count() == 2  # first print recorded as before
+
+
 def test_print_refuses_unknown_bad_and_empty_boxes(manager, db, spots):
     a = p2(db, "VDBP-039", 24)
     label(manager, {"code": "R3-S5-L2", "boxes": [one(a, 12), one(a, 12)]})

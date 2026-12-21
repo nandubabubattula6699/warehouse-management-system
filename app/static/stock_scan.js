@@ -308,11 +308,12 @@ if (typeof document !== "undefined" && document.getElementById("locForm")) {
     if (p.errors) box.appendChild(el("div", "text-red-300 font-semibold", `${p.errors} line(s) or box(es) to fix. Nothing can be applied yet.`));
   }
 
-  async function printLabels(codes, btn) {
+  async function printLabels(codes, btn, size, start) {
     const win = window.open("", "_blank");   // opened on the tap, so phones don't block it
     try {
       const res = await fetch("/api/boxes/labels.pdf", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ codes }) });
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ codes, size, start: size === "6240" ? start : null }) });
       if (!res.ok) {
         let detail = `Printing failed (${res.status})`;
         try { detail = (await res.json()).detail || detail; } catch (e) { /* not JSON */ }
@@ -375,8 +376,21 @@ if (typeof document !== "undefined" && document.getElementById("locForm")) {
       const btn = el("button", "bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-4 py-2 rounded-lg text-sm disabled:opacity-40",
         `Print ${codes.length} box label(s)`);
       btn.type = "button";
-      btn.addEventListener("click", () => printLabels(codes, btn));
-      $("preview").appendChild(btn);
+      // Label size: 4 x 2 in thermal, or an Avery 6240 sheet starting at position 1-30 (1 = top left).
+      const size = el("select", "bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm mr-2");
+      [["4x2", "4 x 2 in (thermal)"], ["6240", "Avery 6240 sheet"]].forEach(([v, t]) => {
+        const o = el("option", "", t);
+        o.value = v;
+        size.appendChild(o);
+      });
+      const start = el("input", "w-16 bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm mr-2");
+      Object.assign(start, { type: "number", min: 1, max: 30, value: 1, title: "Start at position (1 = top left)" });
+      start.style.display = "none";
+      size.addEventListener("change", () => { start.style.display = size.value === "6240" ? "" : "none"; });
+      btn.addEventListener("click", () => printLabels(codes, btn, size.value, start.value));
+      const row = el("div", "flex flex-wrap items-center gap-1");
+      row.append(size, start, btn);
+      $("preview").appendChild(row);
     }
     $("preview").hidden = false;
   });

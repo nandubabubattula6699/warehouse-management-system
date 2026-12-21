@@ -1,7 +1,7 @@
-"""Location labels: plain-code QR (never Micro QR), size per print, 'print many' selection and the test label."""
+"""Location labels: size per print, 'print many' selection and the test label (QR helper: never Micro QR)."""
 import segno
 
-from app.location_labels import MAX_LABELS, make_qr, parse_selection, qr_content, resolve_selection
+from app.location_labels import MAX_LABELS, make_qr, parse_selection, resolve_selection
 from app.models import Location
 from tests.conftest import make_user
 from tests.test_location_labels import _pages
@@ -23,8 +23,8 @@ def _spots(db, extra=()):
     return db.query(Location).all()
 
 
-def test_label_qr_holds_the_plain_code_and_is_never_micro():
-    assert qr_content("{code}", "https://x", "R8-S32-L2") == "R8-S32-L2"
+def test_qr_helper_is_never_micro():
+    """Location labels carry no QR any more; the /scan-test sheet still prints QRs with make_qr."""
     assert segno.make("R8-S32-L2", error="m").is_micro   # why make_qr exists
     q = make_qr("R8-S32-L2")
     assert not q.is_micro and q.designator.startswith("1")

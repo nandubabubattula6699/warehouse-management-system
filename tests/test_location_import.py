@@ -207,7 +207,8 @@ def test_only_admins(db, role):
     client = _logged_in(db, "notadmin", role)
     assert client.post("/api/locations/import/preview", json=payload(workbook(SMALL))).status_code == 403
     assert client.post("/api/locations/import/apply", json=payload(workbook(SMALL), "x")).status_code == 403
-    assert client.get("/api/locations/summary").status_code == 403
+    # The read-only summary is for admins and managers (the /locations page); staff never.
+    assert client.get("/api/locations/summary").status_code == (200 if role == "MANAGER" else 403)
 
 
 def test_location_changes_is_append_only(admin, db):

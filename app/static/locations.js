@@ -3,6 +3,7 @@
 
 let fileData = null;      // { filename, data_base64 }
 let lastPlanHash = null;  // apply only what was previewed
+let lastPreview = null;   // the import preview (its warnings go into the confirm dialog)
 
 function el(tag, cls, txt) {
   const e = document.createElement(tag);
@@ -62,6 +63,7 @@ function renderPreview(p) {
 
   const problems = document.getElementById("problems");
   problems.textContent = "";
+  if ((p.warnings || []).length) problems.appendChild(listBlock("WARNING: this file undoes changes made on this page", p.warnings, "border-amber-400 bg-amber-500/10 text-amber-100"));
   if (p.errors.length) problems.appendChild(listBlock("Errors in the file: fix them in the workbook", p.errors, "border-red-500/50 text-red-200"));
   if (p.unconfirmed.length) problems.appendChild(listBlock("Lines not marked OK: check them, then write OK in the last column", p.unconfirmed, "border-amber-500/50 text-amber-200"));
   if (p.blocked.length) problems.appendChild(listBlock("Spots that would be deactivated but still hold stock: refused", p.blocked, "border-red-500/50 text-red-200"));
@@ -81,6 +83,8 @@ function renderPreview(p) {
   lists.textContent = "";
   if (specials.length) lists.appendChild(el("div", "text-slate-300", "Special spots: " + specials.join(", ")));
   if (p.create.length) lists.appendChild(el("div", "text-slate-400", `First codes to create: ${p.create.join(", ")}${p.create_count > p.create.length ? " …" : ""}`));
+  if ((p.switched_off || []).length) lists.appendChild(listBlock("Switched off in this file (stay off)", p.switched_off, "border-slate-600 text-slate-300"));
+  if ((p.create_off || []).length) lists.appendChild(listBlock("Created switched off (new spots listed as switched off)", p.create_off, "border-slate-600 text-slate-300"));
   if (p.reactivate.length) lists.appendChild(listBlock("To reactivate", p.reactivate, "border-sky-500/40 text-sky-200"));
   if (p.deactivate.length) lists.appendChild(listBlock("To deactivate", p.deactivate, "border-amber-500/40 text-amber-200"));
 
@@ -102,6 +106,7 @@ document.getElementById("fileInput").addEventListener("change", (ev) => {
   const f = ev.target.files[0];
   fileData = null;
   lastPlanHash = null;
+  lastPreview = null;
   document.getElementById("previewSection").hidden = true;
   document.getElementById("applyBtn").disabled = true;
   document.getElementById("previewBtn").disabled = !f;
@@ -115,13 +120,16 @@ document.getElementById("previewBtn").addEventListener("click", async () => {
   if (!fileData) { showToast("Choose the workbook first", "error"); return; }
   const { res, data } = await post("/api/locations/import/preview", fileData);
   if (!res.ok) { showToast(data.detail || "Preview failed", "error"); return; }
+  lastPreview = data;
   renderPreview(data);
 });
 
 document.getElementById("applyBtn").addEventListener("click", async () => {
   if (!fileData || !lastPlanHash) return;
   const n = document.getElementById("counts").innerText.replace(/\s+/g, " ");
-  if (!confirm("Apply this preview to the live locations?\n\n" + n + "\n\nSpots are never deleted; every change is recorded with your name.")) return;
+  const warn = (lastPreview && lastPreview.warnings && lastPreview.warnings.length)
+    ? "\n\nWARNING: this file undoes changes made on this page:\n- " + lastPreview.warnings.join("\n- ") : "";
+  if (!confirm("Apply this preview to the live locations?\n\n" + n + warn + "\n\nSpots are never deleted; every change is recorded with your name.")) return;
   const { res, data } = await post("/api/locations/import/apply", { ...fileData, plan_hash: lastPlanHash });
   if (!res.ok) { showToast(data.detail || "Apply failed: nothing was changed", "error"); return; }
   showToast(`Done: ${data.created} created, ${data.reactivated} reactivated, ${data.deactivated} deactivated`, "success");
@@ -271,9 +279,24 @@ document.getElementById("unlinkApplyBtn").addEventListener("click", async () => 
   loadLinkRuns();
 });
 
-loadLinkRuns();
+// Admin-only sections (workbook import, empty rows, link, unlink): shown to admins only; their APIs refuse others.
+(async () => {
+  const { res, data } = await getJson("/api/auth/me");
+  const isAdmin = res.ok && data.user && String(data.user.role || "").toUpperCase() === "ADMIN";
+  document.querySelectorAll(".admin-only").forEach(s => { s.hidden = !isAdmin; });
+  if (isAdmin) loadLinkRuns();
+})();
 
-const labelSize = () => `size=${encodeURIComponent(document.getElementById("labelSize").value)}`;
+// Size, and for Avery 6240 sheets the first label position (1 = top left), for every print button.
+function labelSize() {
+  const size = document.getElementById("labelSize").value;
+  const start = document.getElementById("labelStart").value.trim() || "1";
+  return `size=${encodeURIComponent(size)}` + (size === "6240" ? `&start=${encodeURIComponent(start)}` : "");
+}
+document.getElementById("labelSize").addEventListener("change", () => {
+  document.getElementById("labelStartWrap").style.display =
+    document.getElementById("labelSize").value === "6240" ? "flex" : "none";
+});
 
 document.querySelectorAll(".label-btn").forEach(btn => btn.addEventListener("click", () => {
   const kind = btn.dataset.label;
@@ -356,6 +379,153 @@ document.getElementById("manyCheckBtn").addEventListener("click", async () => {
 document.getElementById("manyPrintBtn").addEventListener("click", () => {
   if (checkedCodes === null || checkedCodes !== manyText()) { resetMany(); showToast("Check again first", "error"); return; }
   window.open(`/api/locations/labels.pdf?codes=${encodeURIComponent(checkedCodes)}&${labelSize()}`, "_blank");
+});
+
+// ---------------------------------------------------------------- spots: layout, add (bigger rectangle), switch off / on
+let layout = null;
+const $id = id => document.getElementById(id);
+
+async function loadLayout() {
+  const { res, data } = await getJson("/api/locations/layout");
+  if (!res.ok) { showToast(data.detail || "Could not load the layout", "error"); return null; }
+  layout = data;
+  return data;
+}
+
+$id("layoutBtn").addEventListener("click", async () => {
+  const d = await loadLayout();
+  if (!d) return;
+  const box = $id("layoutBox");
+  box.textContent = "";
+  const table = el("table", "w-full text-xs");
+  const head = el("tr", "text-slate-400 uppercase");
+  ["Row", "Shelf sections", "Shelf levels", "Ground front", "Ground back", "Spots", "Switched off"]
+    .forEach((h, i) => head.appendChild(el("th", i ? "text-right pr-3" : "text-left py-1 pr-3", h)));
+  table.appendChild(head);
+  d.rows.forEach(r => {
+    const tr = el("tr", "border-t border-slate-800");
+    [r.row, r.shelf_sections, r.shelf_levels, r.ground_front, r.ground_back, r.spots, r.switched_off]
+      .forEach((v, i) => tr.appendChild(el("td", i ? "text-right pr-3" : "py-1 pr-3", v)));
+    table.appendChild(tr);
+  });
+  const wall = el("tr", "border-t border-slate-800");
+  ["Wall", "", "", `front ${d.wall.front}`, `back ${d.wall.back}`, d.wall.front + d.wall.back, d.wall.switched_off]
+    .forEach((v, i) => wall.appendChild(el("td", i ? "text-right pr-3" : "py-1 pr-3", v)));
+  table.appendChild(wall);
+  box.appendChild(table);
+  box.appendChild(el("div", "text-slate-300", `${d.active} of ${d.total} spots switched on. Special spots: ` +
+    d.specials.map(s => `${s.code} ${s.active ? "on" : (s.exists ? "off" : "not made")}`).join(", ")));
+  if (d.switched_off.length) box.appendChild(listBlock("Switched off", d.switched_off, "border-slate-600 text-slate-300"));
+  if (d.gaps.length) box.appendChild(listBlock("Missing inside a row's rectangle (the next add or import creates them)", d.gaps, "border-amber-500/50 text-amber-200"));
+  box.hidden = false;
+});
+
+// Add: row number or WALL, then the new (bigger) size.
+let addPlan = null, addBody = null;
+function isWall() { return $id("addRow").value.trim().toUpperCase() === "WALL"; }
+function syncAddFields() {
+  $id("addRowFields").style.display = isWall() ? "none" : "flex";
+  $id("addWallFields").style.display = isWall() ? "flex" : "none";
+}
+function resetAdd() { addPlan = null; addBody = null; $id("addApplyBtn").disabled = true; }
+$id("addRow").addEventListener("input", () => { syncAddFields(); resetAdd(); });
+["addSections", "addLevels", "addGf", "addGb", "addWf", "addWb"].forEach(id => $id(id).addEventListener("input", resetAdd));
+
+$id("addLoadBtn").addEventListener("click", async () => {
+  const row = $id("addRow").value.trim().toUpperCase();
+  if (!row) { showToast("Type a row number or WALL", "error"); return; }
+  const d = await loadLayout();
+  if (!d) return;
+  syncAddFields();
+  if (row === "WALL") {
+    $id("addWf").value = d.wall.front;
+    $id("addWb").value = d.wall.back;
+  } else {
+    const r = d.rows.find(x => String(x.row) === row) || { shelf_sections: 0, shelf_levels: 0, ground_front: 0, ground_back: 0 };
+    $id("addSections").value = r.shelf_sections;
+    $id("addLevels").value = r.shelf_levels;
+    $id("addGf").value = r.ground_front;
+    $id("addGb").value = r.ground_back;
+    if (!d.rows.find(x => String(x.row) === row)) showToast(`Row ${row} has no spots yet: type its size`, "success");
+  }
+  resetAdd();
+});
+
+$id("addPreviewBtn").addEventListener("click", async () => {
+  resetAdd();
+  const row = $id("addRow").value.trim().toUpperCase();
+  if (!row) { showToast("Type a row number or WALL", "error"); return; }
+  const body = isWall()
+    ? { row, wall_front: $id("addWf").value, wall_back: $id("addWb").value }
+    : { row, shelf_sections: $id("addSections").value, shelf_levels: $id("addLevels").value,
+        ground_front: $id("addGf").value, ground_back: $id("addGb").value };
+  body.note = $id("addNote").value.trim() || null;
+  const { res, data } = await post("/api/locations/spots/add/preview", body);
+  const out = $id("addResult");
+  out.textContent = "";
+  out.hidden = false;
+  if (!res.ok) { out.appendChild(el("div", "text-red-300", data.detail || "Preview failed")); return; }
+  const names = isWall() ? ["wall front", "wall back"] : ["shelf sections", "shelf levels", "ground front", "ground back"];
+  out.appendChild(el("div", "text-slate-300", (isWall() ? "Wall" : `Row ${data.row}`) + ": " +
+    names.map((n, i) => `${n} ${data.before[i]} → ${data.after[i]}`).join(" · ")));
+  if (data.errors.length) out.appendChild(listBlock("Not possible", data.errors, "border-red-500/50 text-red-200"));
+  if (data.create.length) out.appendChild(listBlock("New spots to create", data.create, "border-emerald-500/40 text-emerald-200"));
+  if (data.switched_off_stay_off.length) out.appendChild(listBlock("Switched off, stay off", data.switched_off_stay_off, "border-slate-600 text-slate-300"));
+  if (data.can_apply) { addPlan = data; addBody = body; $id("addApplyBtn").disabled = false; }
+});
+
+$id("addApplyBtn").addEventListener("click", async () => {
+  if (!addPlan) return;
+  if (!confirm(`Create ${addPlan.create.length} new spot(s)?\n\n${addPlan.create.slice(0, 40).join(", ")}${addPlan.create.length > 40 ? " …" : ""}\n\nEach is recorded with your name. Spots that are not really there can be switched off afterwards.`)) return;
+  const { res, data } = await post("/api/locations/spots/add/apply",
+    { ...addBody, note: $id("addNote").value.trim() || null, plan_hash: addPlan.plan_hash });
+  if (!res.ok) { showToast(data.detail || "Nothing was changed", "error"); resetAdd(); return; }
+  showToast(`Created ${data.created} spot(s). Print their labels above; download the layout again before the next import.`, "success");
+  $id("manyCodes").value = data.codes.join(", ");
+  resetMany();
+  resetAdd();
+  $id("addResult").hidden = true;
+  loadSummary();
+});
+
+// Switch off / on: codes and ranges, a reason, preview first.
+let switchPlan = null, switchBody = null;
+function resetSwitch() { switchPlan = null; switchBody = null; $id("switchApplyBtn").disabled = true; }
+$id("switchCodes").addEventListener("input", resetSwitch);
+$id("switchOn").addEventListener("change", resetSwitch);
+
+$id("switchPreviewBtn").addEventListener("click", async () => {
+  resetSwitch();
+  const codes = $id("switchCodes").value.trim();
+  if (!codes) { showToast("Type codes or ranges", "error"); return; }
+  const body = { codes, on: $id("switchOn").value === "on" };
+  const { res, data } = await post("/api/locations/spots/switch/preview", body);
+  const out = $id("switchResult");
+  out.textContent = "";
+  out.hidden = false;
+  if (!res.ok) { out.appendChild(el("div", "text-red-300", data.detail || "Preview failed")); return; }
+  const verb = data.on ? "switched on" : "switched off";
+  out.appendChild(el("div", "font-bold " + (data.can_apply ? "text-emerald-300" : "text-amber-300"), `${data.switch.length} spot(s) to be ${verb}`));
+  if (data.errors.length) out.appendChild(listBlock("Not possible", data.errors, "border-red-500/50 text-red-200"));
+  if (data.blocked.length) out.appendChild(listBlock("Still holds stock or boxes: refused (move or deactivate them first)", data.blocked, "border-red-500/50 text-red-200"));
+  if (data.missing.length) out.appendChild(listBlock("No such spot", data.missing, "border-amber-500/50 text-amber-200"));
+  if (data.already.length) out.appendChild(listBlock(`Already ${verb}`, data.already, "border-slate-600 text-slate-300"));
+  if (data.switch.length) out.appendChild(el("div", "text-slate-400 font-mono", data.switch.slice(0, 80).join(", ") + (data.switch.length > 80 ? " …" : "")));
+  if (data.can_apply) { switchPlan = data; switchBody = body; $id("switchApplyBtn").disabled = false; }
+});
+
+$id("switchApplyBtn").addEventListener("click", async () => {
+  if (!switchPlan) return;
+  const reason = $id("switchReason").value.trim();
+  if (reason.length < 3) { showToast("Type a reason first", "error"); return; }
+  const verb = switchPlan.on ? "ON" : "OFF";
+  if (!confirm(`Switch ${verb} ${switchPlan.switch.length} spot(s)?\n\nReason: ${reason}\n\nEach is recorded with your name. Nothing is deleted.`)) return;
+  const { res, data } = await post("/api/locations/spots/switch/apply", { ...switchBody, reason, plan_hash: switchPlan.plan_hash });
+  if (!res.ok) { showToast(data.detail || "Nothing was changed", "error"); resetSwitch(); return; }
+  showToast(`Switched ${verb} ${data.switched} spot(s). Download the layout again before the next import.`, "success");
+  resetSwitch();
+  $id("switchResult").hidden = true;
+  loadSummary();
 });
 
 loadSummary();
