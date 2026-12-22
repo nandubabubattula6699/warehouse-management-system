@@ -1,8 +1,7 @@
 """Part 2 locations step E: Zebra label PDF (one spot / one row / all) and scan lookup by code."""
 import pytest
 
-from app.location_labels import (PRINTER_DOT, barcode_bar_width, describe, label_settings, normalize_scan,
-                                 qr_content)
+from app.location_labels import PRINTER_DOT, barcode_bar_width, describe, label_settings, normalize_scan
 from app.models import InventoryItem, Location
 from tests.conftest import _logged_in, make_user
 
@@ -29,21 +28,16 @@ def _pages(pdf: bytes) -> int:
 
 
 def test_settings_default_and_override(monkeypatch):
-    for var in ("LOCATION_LABEL_SIZE", "LOCATION_LABEL_QR", "LOCATION_LABEL_BASE_URL"):
-        monkeypatch.delenv(var, raising=False)
-    assert label_settings() == (4.0, 6.0, "{code}", "https://alexander-warehouse.up.railway.app")
-    monkeypatch.setenv("LOCATION_LABEL_SIZE", "3x2")
-    monkeypatch.setenv("LOCATION_LABEL_QR", "{base}/loc/{code}")
-    monkeypatch.setenv("LOCATION_LABEL_BASE_URL", "https://wms.example.com/")
-    assert label_settings() == (3.0, 2.0, "{base}/loc/{code}", "https://wms.example.com")
-    monkeypatch.setenv("LOCATION_LABEL_SIZE", "nonsense")
-    monkeypatch.setenv("LOCATION_LABEL_QR", "no placeholder")
-    assert label_settings()[:3] == (4.0, 6.0, "{code}")
+    monkeypatch.delenv("LOCATION_LABEL_SIZE", raising=False)
+    assert label_settings() == "4x6"
+    for value, key in (("4x2", "4x2"), (" 4X2 ", "4x2"), ("6240", "6240"), ("Avery 6240", "6240"),
+                       ("3x2", "4x6"), ("nonsense", "4x6")):
+        monkeypatch.setenv("LOCATION_LABEL_SIZE", value)
+        assert label_settings() == key, value
 
 
-def test_qr_content_and_scan_normalizing():
-    assert qr_content("{base}/loc/{code}", "https://wms.example.com/", "R3-S5-L2") == "https://wms.example.com/loc/R3-S5-L2"
-    assert qr_content("{code}", "https://x", "W-SB-L2") == "W-SB-L2"
+def test_scan_normalizing():
+    # Old labels had a QR with the plain code or a link ending with the code: both still scan.
     assert normalize_scan("https://wms.example.com/loc/R3-S5-L2") == "R3-S5-L2"
     assert normalize_scan(" r3-s5-l2 ") == "R3-S5-L2"
     assert normalize_scan("/loc/W-SB-L2/") == "W-SB-L2"
@@ -83,6 +77,25 @@ def test_label_size_follows_the_setting(manager, spots, monkeypatch):
     monkeypatch.setenv("LOCATION_LABEL_SIZE", "4x2")
     r = manager.get("/api/locations/labels.pdf?row=3")
     assert r.status_code == 200 and b"/MediaBox [ 0 0 288 144 ]" in r.content and _pages(r.content) == 3
+
+
+def test_avery_6240_sheet_and_start_position(manager, spots, monkeypatch):
+    monkeypatch.delenv("LOCATION_LABEL_SIZE", raising=False)
+    r = manager.get("/api/locations/labels.pdf?row=3&size=6240&start=29")
+    assert r.status_code == 200, r.text
+    assert b"/MediaBox [ 0 0 612 792 ]" in r.content and _pages(r.content) == 2       # Letter; 29, 30, then sheet 2
+    assert "avery6240" in r.headers["content-disposition"]
+    assert _pages(manager.get("/api/locations/labels.pdf?row=3&size=6240").content) == 1
+    assert manager.get("/api/locations/labels/test.pdf?size=6240&start=12").status_code == 200
+    r = manager.get("/api/locations/labels.pdf?codes=R3-S5-L1..R3-S5-L2&size=avery 6240&start=5")
+    assert r.status_code == 200 and _pages(r.content) == 1
+
+
+@pytest.mark.parametrize("qs", ["row=3&size=6240&start=31", "row=3&size=6240&start=0", "row=3&size=6240&start=x",
+                                "row=3&size=4x2&start=2", "row=3&size=5x5"])
+def test_bad_size_or_start_prints_nothing(manager, spots, qs):
+    r = manager.get(f"/api/locations/labels.pdf?{qs}")
+    assert r.status_code == 400 and not r.content.startswith(b"%PDF")
 
 
 @pytest.mark.parametrize("qs,status", [("", 400), ("code=R3-S5-L2&all=true", 400), ("row=X1", 400),

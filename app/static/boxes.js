@@ -236,6 +236,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     show("preview", true);
   });
 
+  $("labelSize").addEventListener("change", () => {
+    $("labelStartWrap").style.display = $("labelSize").value === "6240" ? "flex" : "none";
+  });
+
   $("printBtn").addEventListener("click", async () => {
     message("");
     const codes = [...document.querySelectorAll(".print-tick:checked")].map(t => t.value);
@@ -244,7 +248,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     try {
       const res = await fetch("/api/boxes/labels.pdf", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ codes, reason: $("reprintReason").value.trim() || null }),
+        body: JSON.stringify({ codes, reason: $("reprintReason").value.trim() || null, size: $("labelSize").value,
+                               start: $("labelSize").value === "6240" ? $("labelStart").value : null }),
       });
       if (!res.ok) {
         let detail = `Printing failed (${res.status})`;

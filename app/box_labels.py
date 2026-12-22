@@ -1,6 +1,9 @@
 """
-Box labels (LPN): 4 x 2 in, landscape, one label per page, black on white, for a 203 dpi thermal printer or plain
-paper (print at 100 % / actual size). Code 128 only (no QR): the barcode holds just the box number, e.g. LPN10000001.
+Box labels (LPN), two sizes; Code 128 only (no QR): the barcode holds just the box number, e.g. LPN10000001.
+  4x2   4 x 2 in, landscape, one label per page, for a 203 dpi thermal printer (or plain paper at 100 %). Below.
+  6240  Avery 6240 sheet labels (2-5/8 x 1 in, 30 per Letter sheet): layout_6240(), further down.
+
+4 x 2 in layout:
 
   LPN10000001                         TOTAL 24 PCS
   VDAW-045 · PINK                          (REPRINT)
@@ -177,13 +180,126 @@ def _draw(c, view: dict, reprint: bool):
     bar.drawOn(c, lay["bar_x"], lay["bar_bottom"])
 
 
-def build_box_labels_pdf(views: list, reprint_flags: list | None = None) -> bytes:
+# ------------------------------------------------------------------------------------------- Avery 6240 (2-5/8 x 1 in)
+# Matches the sample printed and scanned OK (owner, 2026-12):
+#   LPN10000001                 TOTAL 24 PCS      <- bold ~11 pt
+#   VDAW-045 · PINK · M 24                         <- bold, shrinks to fit (10 -> 6.5 pt); sizes / mixed lines end "+n more"
+#   ||||||||||| Code 128 |||||||||||               <- bars 0.0135 in, 0.48 in tall, 10-module quiet zones
+S_PAD_X = 0.08 * inch
+S_PAD_TOP = 0.06 * inch
+S_HEAD = 11.0                   # pt, line 1
+S_HEAD_MIN = 9.0                # line 1 shrinks only when REPRINT needs the room
+S_LINE2_MAX, S_LINE2_MIN = 10.0, 6.5
+S_BAR_WIDTH = 0.0135 * inch     # narrowest bar (one module)
+S_BAR_HEIGHT = 0.48 * inch
+S_BAR_BOTTOM_MIN = 0.05 * inch  # the bars never reach the label edge
+S_QUIET_MODULES = 10
+
+
+def _line2_parts(s: dict) -> tuple:
+    """(head, parts): head is always shown; parts are dropped from the end into '+n more' if they don't fit."""
+    if s["mixed"]:
+        return "MIXED", list(s["size_parts"])
+    head = f"{s['style']} · {s['color']}"
+    return head, list(s["size_parts"])
+
+
+def line2_6240(s: dict, width: float) -> tuple:
+    """(text, size) of line 2. Biggest size (10 -> 6.5 pt) at which everything fits; at 6.5 pt the size / mixed list
+    ends with '+n more' and a too-long head ends with '…'. Never cut silently."""
+    head, parts = _line2_parts(s)
+    full = " · ".join([head] + parts)
+    size = S_LINE2_MAX
+    while size > S_LINE2_MIN:
+        if fits(full, BOLD, size, width):
+            return full, size
+        size -= 0.5
+    size = S_LINE2_MIN
+    if fits(full, BOLD, size, width):
+        return full, size
+    for keep in range(len(parts) - 1, 0, -1):           # drop parts from the end, always show "+n more"
+        txt = " · ".join([head] + parts[:keep] + [f"+{len(parts) - keep} more"])
+        if fits(txt, BOLD, size, width):
+            return txt, size
+    if len(parts) > 1:                                  # not even one whole part fits: the first one, shortened
+        more = f" · +{len(parts) - 1} more"
+        room = width - stringWidth(f"{head} · ", BOLD, size) - stringWidth(more, BOLD, size)
+        if room >= stringWidth("XXXXXX…", BOLD, size):
+            return f"{head} · " + ellipsize(parts[0], BOLD, size, room) + more, size
+    # The head itself is too long: shorten it visibly. One size keeps its "SIZE qty" whole; more become "+n more".
+    tail = f" · {parts[0]}" if len(parts) == 1 else (f" · +{len(parts)} more" if parts else "")
+    return ellipsize(head, BOLD, size, width - stringWidth(tail, BOLD, size)) + tail, size
+
+
+def layout_6240(view: dict, reprint: bool = False) -> dict:
+    """Every text item and the barcode box of one Avery 6240 box label, in points, (0, 0) = label bottom-left."""
+    from app.label_sheets import AVERY_6240
+    W, H = AVERY_6240.label_w, AVERY_6240.label_h
+    s = view["summary"]
+    code = view["code"]
+    inner = W - 2 * S_PAD_X
+    total = f"TOTAL {s['total']} PCS"
+    items = []
+
+    size = S_HEAD
+    gap = 0.08 * inch
+    tag = "REPRINT" if reprint else ""
+    tag_size = 6.0
+    while True:
+        need = stringWidth(code, BOLD, size) + stringWidth(total, BOLD, size) + gap
+        if tag:
+            need += stringWidth(tag, BOLD, tag_size) + gap
+        if need <= inner or size <= S_HEAD_MIN:
+            break
+        size -= 0.5
+    y1 = H - S_PAD_TOP - size * 0.72
+    items.append((code, BOLD, size, S_PAD_X, y1, "left"))
+    items.append((total, BOLD, size, W - S_PAD_X, y1, "right"))
+    if tag:
+        left = S_PAD_X + stringWidth(code, BOLD, size)
+        right = W - S_PAD_X - stringWidth(total, BOLD, size)
+        items.append((tag, BOLD, tag_size, (left + right) / 2.0, y1, "center"))
+
+    text, size2 = line2_6240(s, inner)
+    y2 = y1 - size * 0.24 - size2 * 0.95
+    items.append((text, BOLD, size2, S_PAD_X, y2, "left"))
+
+    bar = Code128(code, barWidth=S_BAR_WIDTH, barHeight=S_BAR_HEIGHT, quiet=False)
+    bar_top = y2 - size2 * 0.24 - 1.5
+    bar_bottom = bar_top - S_BAR_HEIGHT
+    return {"W": W, "H": H, "items": items, "code": code, "bar_width": S_BAR_WIDTH, "bar_x": (W - bar.width) / 2.0,
+            "bar_w": bar.width, "bar_bottom": bar_bottom, "bar_top": bar_top}
+
+
+def _draw_6240(c, item, W, H):
+    view, reprint = item
+    lay = layout_6240(view, reprint)
+    c.setFillColor(colors.black)
+    for txt, font, size, x, y, align in lay["items"]:
+        c.setFont(font, size)
+        {"right": c.drawRightString, "center": c.drawCentredString}.get(align, c.drawString)(x, y, txt)
+    bar = Code128(lay["code"], barWidth=lay["bar_width"], barHeight=lay["bar_top"] - lay["bar_bottom"], quiet=False)
+    bar.drawOn(c, lay["bar_x"], lay["bar_bottom"])
+
+
+BOX_LABEL_SIZES = ("4x2", "6240")
+
+
+def build_box_labels_pdf(views: list, reprint_flags: list | None = None, size: str = "4x2", start: int = 1) -> bytes:
+    """size '4x2' (thermal, one label per page) or '6240' (Avery 6240 Letter sheet, first label at position start)."""
+    flags = reprint_flags or [False] * len(views)
+    if size == "6240":
+        from app.label_sheets import build_sheet_pdf
+        return build_sheet_pdf(list(zip(views, flags)), _draw_6240, start=start, title="Box labels (LPN)")
+    if size != "4x2":
+        raise ValueError(f"Box label size must be one of {', '.join(BOX_LABEL_SIZES)}.")
+    if start != 1:
+        raise ValueError("Start position is only for Avery 6240 sheets.")
     W, H = WIDTH_IN * inch, HEIGHT_IN * inch
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=(W, H))
     c.setTitle("Alexander Warehouse - Box labels (LPN)")
     c.setAuthor("Alexander Warehouse OS")
-    flags = reprint_flags or [False] * len(views)
     for view, again in zip(views, flags):
         _draw(c, view, again)
         c.showPage()

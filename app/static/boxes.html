@@ -71,14 +71,22 @@
         <div class="flex flex-wrap items-center gap-2 mt-2">
           <input id="reprintReason" type="text" maxlength="150" placeholder="Reprint reason (needed for labels already printed)"
                  class="flex-1 min-w-[12rem] bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm">
-          <button type="button" id="printBtn" class="bg-sky-600 hover:bg-sky-500 text-white font-black px-4 py-2 rounded-lg text-sm disabled:opacity-40" disabled>Print ticked labels (4x2)</button>
+          <select id="labelSize" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm">
+            <option value="4x2">4 x 2 in (thermal)</option>
+            <option value="6240">Avery 6240 sheet (30 per page)</option>
+          </select>
+          <label id="labelStartWrap" class="text-xs text-slate-400 flex items-center gap-1" style="display:none">Start at position
+            <input id="labelStart" type="number" min="1" max="30" value="1" class="w-16 bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-slate-100">
+          </label>
+          <button type="button" id="printBtn" class="bg-sky-600 hover:bg-sky-500 text-white font-black px-4 py-2 rounded-lg text-sm disabled:opacity-40" disabled>Print ticked labels</button>
         </div>
-        <p class="text-[11px] text-slate-400 mt-1">Plain paper: print at 100 % / actual size. Thermal printer: 4 x 2 in labels.</p>
+        <p class="text-[11px] text-slate-400 mt-1">Print at 100 % / actual size (never "fit to page"). Thermal printer: 4 x 2 in labels.
+          Avery 6240: 30 labels per Letter sheet; position 1 = top left, counting across, then down (4 = second row, left), so a partly used sheet can be used up.</p>
       </div>
     </section>
   </main>
 
   <script src="/static/scanner.js?v=3"></script>
-  <script src="/static/boxes.js?v=1"></script>
+  <script src="/static/boxes.js?v=2"></script>
 </body>
 </html>

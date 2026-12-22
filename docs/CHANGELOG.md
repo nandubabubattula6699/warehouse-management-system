@@ -1,5 +1,57 @@
 # Changelog
 
+## Labels: Avery 6240, location labels Code 128 only; spots from /locations (branch `feature/labels-and-spots`, not deployed)
+
+No migration (location changes use the existing `location_changes` actions CREATE / DEACTIVATE / REACTIVATE).
+
+**Labels**
+- New size **Avery 6240** (2-5/8 x 1 in, 30 per Letter sheet, 3 across x 10 down, top margin 0.5 in, left 0.1875 in,
+  column pitch 2.75 in, no row gap; `app/label_sheets.py`) for box labels and location labels. **Start at position N**
+  (1 = top left, across, then down) uses up a partly used sheet. Print at 100 % / actual size. The 4x2 (and 4x6)
+  labels are unchanged in size.
+  - Box label: line 1 box number (bold 11 pt) + `TOTAL n PCS` right-aligned; line 2 `STYLE · COLOR · SIZE qty` in bold,
+    10 pt down to 6.5 pt to fit; several sizes or a mixed box list them on line 2 and end with `+n more` when they don't
+    fit (text that is too long ends with `…`, never cut silently); a reprint says `REPRINT` on line 1. Code 128 of the
+    box number, bars 0.0135 in, 0.48 in tall, 10-module quiet zones (the sample printed and scanned OK).
+  - Location label: the code big on top, Code 128 under it (same bar width).
+  - `/boxes` and the Map "Print box labels" button: size 4x2 or Avery 6240 (+ start position).
+    `POST /api/boxes/labels.pdf` takes `size` (`4x2` default, `6240`) and `start` (1-30, 6240 only). A bad size or
+    start prints nothing and records nothing.
+  - `/locations`: size 4x6, 4x2 or Avery 6240 (+ start position) for one spot, a row, all, codes / ranges and ticked
+    spots. `GET /api/locations/labels.pdf` and `/labels/test.pdf` take `size=6240` and `start=`.
+- **Location labels are Code 128 only (no QR)**, every size: 4x6 = code, description, PART 2, a large barcode with the
+  code under it; 4x2 = the code large across the top, description, a wide barcode. Old labels with a QR still scan.
+  `LOCATION_LABEL_QR` and `LOCATION_LABEL_BASE_URL` are no longer read; `LOCATION_LABEL_SIZE` takes `4x6`, `4x2` or
+  `6240` (anything else = 4x6).
+- Tests read every barcode back out of the generated 6240 PDFs (every position, two sheets, from a start position) at
+  300 and 600 dpi and decode it as Code 128 in pure Python (start, checksum, stop, quiet zones); with node installed,
+  the vendored zxing-wasm reads them too.
+
+**Spots from /locations (ADMIN or MANAGER; dashboard button "Spots")** - `app/location_spots.py`
+- The page is open to managers: labels, the layout, add spots, switch off / on, layout download. The workbook import,
+  empty-row cleanup, linking and unlinking stay ADMIN only (sections hidden for managers; their APIs still refuse).
+  `GET /api/locations/summary` (read only) is now ADMIN or MANAGER.
+- **Add (add-only, rectangle rule):** a row is a rectangle (shelf sections x shelf levels, ground front levels, ground
+  back levels; the wall has front and back levels). Spots are added by making the row (or wall) bigger, or by giving a
+  new row its size; every spot of the bigger rectangle that does not exist yet is created. A smaller number is
+  refused (an add never removes). Each new spot: a `CREATE` change, source `added on /locations by <name>: <note>`.
+- **Switch off / on:** codes and ranges as in "print many"; storage spots only (special spots stay in the workbook);
+  a reason is required. Switching off is refused while the spot has any active stock row (even at 0 pcs) or any
+  IN_STOCK / MISSING box: all or nothing. Recorded as `DEACTIVATE` / `REACTIVATE`, source
+  `switched off|on on /locations by <name>: <reason>`. Never deleted.
+- Preview first; apply re-plans under the import's advisory lock and refuses a stale preview (409). No stock row,
+  movement or box is touched.
+- **Layout download** `GET /api/locations/layout.xlsx`: the live layout as the row-size workbook (every line OK), with a
+  new section **"Switched off spots"** (one code per line + its last change). Importing it unchanged changes nothing.
+  `GET /api/locations/layout`: the same as JSON (rows, wall, special spots, switched-off spots, gaps).
+- **Import:** reads the "Switched off spots" section: listed spots stay (or are switched) off, and a listed spot that
+  does not exist yet is created switched off (`CREATE` + `DEACTIVATE`). Lines need OK; a code outside the table's rows,
+  a non-storage code or a duplicate is an error.
+- **Import warning** (does not block; also shown in the confirm dialog): a workbook without the "Switched off spots"
+  section that would switch spots back on, and any change that undoes an add / switch made on /locations (e.g. an
+  older file that would switch off spots added on the page).
+- `locations.js?v=37`, `boxes.js?v=2`, `stock_scan.js?v=4`.
+
 ## Move boxes, previews as cards, Count "No loose pieces" (branch `feature/move-and-ux`, not deployed)
 
 No migration.

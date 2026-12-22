@@ -8,6 +8,11 @@ Part 2 locations from the owner's row-size workbook (sheet "Row sizes (fill in)"
 
 Nothing is guessed: a line that is not marked OK, a bad number, or a deactivation of a spot that holds stock
 makes the import refuse. Spots are never deleted, only deactivated. Part 1 (Allbirds) is not read or changed.
+
+Switched-off spots: the optional section "Switched off spots" (one storage code per line, inside the table's rows)
+lists spots that exist in the table but stay switched off. The layout download (app/location_spots.py) writes it.
+A workbook without that section would switch every switched-off spot in its rows back on: the preview warns, and it
+also warns about every change that undoes an add / switch made on /locations since the file was made.
 """
 import hashlib
 import io
@@ -19,9 +24,16 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from app.location_codes import storage_code
+from app.location_labels import normalize_scan, parse_code
 from app.models import InventoryItem, Location, LocationChange
 
 SHEET = "Row sizes (fill in)"
+OFF_SECTION = "Switched off spots"
+# location_changes.source prefixes written by /locations (app/location_spots.py); the import preview warns about
+# changes that would undo them.
+SOURCE_ADDED = "added on /locations"
+SOURCE_OFF = "switched off on /locations"
+SOURCE_ON = "switched on on /locations"
 SPECIAL_TYPES = {"R-RECV": "RECEIVING", "R-STAGE": "STAGING", "R-DAMAGE": "DAMAGE"}
 MAX_ROW, MAX_SECTIONS, MAX_LEVELS = 99, 99, 9
 IMPORT_LOCK = "part2_locations_import"
@@ -32,6 +44,8 @@ class RowSizes:
     rows: dict = field(default_factory=dict)      # row_no -> (sections, levels, ground_front_levels, ground_back_levels)
     wall: dict = field(default_factory=dict)      # "WALL_FRONT" / "WALL_BACK" -> levels
     specials: dict = field(default_factory=dict)  # code -> keep (bool)
+    switched_off: list = field(default_factory=list)  # storage codes that stay switched off
+    has_off_section: bool = False                 # False: an older workbook without the "Switched off spots" section
     errors: list = field(default_factory=list)
     unconfirmed: list = field(default_factory=list)
 
@@ -80,6 +94,10 @@ def parse_row_sizes(data: bytes) -> RowSizes:
         if first == "Special spots":
             part = "specials"
             continue
+        if first.startswith(OFF_SECTION):
+            part = "off"
+            out.has_off_section = True
+            continue
         if first.upper().startswith("TOTAL"):
             break
         if not first or part is None or first.startswith("("):
@@ -113,6 +131,15 @@ def parse_row_sizes(data: bytes) -> RowSizes:
                 out.errors.append(f"Wall line '{first}' not recognised (expected 'Wall front' or 'Wall back')")
                 continue
             out.wall[area] = _int(cell(1), f"{first} levels", MAX_LEVELS, out.errors)
+        elif part == "off":
+            code = first.upper()
+            parsed = parse_code(code)
+            if parsed is None or parsed["area"] is None or normalize_scan(code) != code:
+                out.errors.append(f"Switched off: '{first}' is not a shelf, ground or wall spot code")
+            elif code in out.switched_off:
+                out.errors.append(f"Switched off: {code} appears twice")
+            else:
+                out.switched_off.append(code)
         else:
             code = first.upper()
             if code not in SPECIAL_TYPES:
@@ -152,6 +179,14 @@ def target_spots(rs: RowSizes) -> dict:
     return spots
 
 
+def table_spots(rs: RowSizes) -> dict:
+    """The spots the table should have switched on: every spot of its rows, minus the switched-off ones."""
+    spots = target_spots(rs)
+    for code in rs.switched_off:
+        spots.pop(code, None)
+    return spots
+
+
 _NUM = re.compile(r"^\d+$")
 
 
@@ -187,10 +222,53 @@ def _part2_stock(db: Session) -> dict:
     return stock
 
 
+def last_changes(db: Session, location_ids) -> dict:
+    """location id -> (action, source) of its latest location_changes row."""
+    ids = list(location_ids)
+    if not ids:
+        return {}
+    latest = (db.query(LocationChange.location_id, func.max(LocationChange.id).label("mx"))
+              .filter(LocationChange.location_id.in_(ids)).group_by(LocationChange.location_id).subquery())
+    rows = (db.query(LocationChange.location_id, LocationChange.action, LocationChange.source)
+            .join(latest, LocationChange.id == latest.c.mx).all())
+    return {lid: (action, source) for lid, action, source in rows}
+
+
+def _undo_warnings(db: Session, rs: RowSizes, all_spots: dict, existing: dict, reactivate: list,
+                   deactivate: list) -> list:
+    """Plain warnings (they don't block): what this file would undo of the changes made on /locations."""
+    warnings = []
+    off_in_table = sorted(c for c in all_spots if c in existing and not existing[c].is_active
+                          and existing[c].location_type == "STORAGE")
+    if not rs.has_off_section and off_in_table:
+        shown = ", ".join(off_in_table[:30]) + (" …" if len(off_in_table) > 30 else "")
+        warnings.append(f"This workbook has no '{OFF_SECTION}' section (an older file?). Applying it switches these "
+                        f"{len(off_in_table)} switched-off spot(s) back on: {shown}. To keep them off, download the "
+                        "current layout on this page and edit that file instead.")
+    last = last_changes(db, [existing[c].id for c in reactivate + deactivate])
+    undone_off = [c for c in reactivate if last.get(existing[c].id, ("", ""))[1].startswith(SOURCE_OFF)]
+    undone_add = [c for c in deactivate
+                  if last.get(existing[c].id, ("", ""))[1].startswith((SOURCE_ADDED, SOURCE_ON))]
+    if undone_off and rs.has_off_section:
+        warnings.append(f"Switches back on {len(undone_off)} spot(s) that were switched off on /locations: "
+                        + ", ".join(undone_off[:30]) + (" …" if len(undone_off) > 30 else ""))
+    if undone_add:
+        warnings.append(f"Switches off {len(undone_add)} spot(s) that were added or switched on on /locations "
+                        "(is this file older than those changes?): "
+                        + ", ".join(undone_add[:30]) + (" …" if len(undone_add) > 30 else ""))
+    return warnings
+
+
 def plan_changes(db: Session, rs: RowSizes) -> dict:
-    target = target_spots(rs)
+    all_spots = target_spots(rs)             # every spot of the table's rows, switched off or not
+    target = table_spots(rs)                 # the spots that should be on
+    errors = list(rs.errors)
+    outside = [c for c in rs.switched_off if c not in all_spots]
+    if outside:
+        errors.append("Switched off spots that are not in this table's rows: " + ", ".join(outside))
     existing = {loc.code: loc for loc in db.query(Location).all()}
     create = sorted(c for c in target if c not in existing)
+    create_off = sorted(c for c in rs.switched_off if c in all_spots and c not in existing)   # created, stay off
     reactivate = sorted(c for c in target if c in existing and not existing[c].is_active)
     deactivate = sorted(c for c, loc in existing.items() if loc.is_active and c not in target)
 
@@ -200,7 +278,7 @@ def plan_changes(db: Session, rs: RowSizes) -> dict:
                   .filter(InventoryItem.is_active.is_(True)).group_by(Location.code).all())
     blocked = [f"{c}: {stock[c][1]} pcs in {stock[c][0]} active row(s)" if c in stock else f"{c}: {linked[c]} linked row(s)"
                for c in deactivate if (c in stock and stock[c][1] > 0) or linked.get(c)]
-    outside = [f"{c}: {n} active row(s), {pcs} pcs" for c, (n, pcs) in sorted(stock.items()) if c not in target]
+    stock_outside = [f"{c}: {n} active row(s), {pcs} pcs" for c, (n, pcs) in sorted(stock.items()) if c not in target]
 
     per_row = []
     for row_no in sorted(rs.rows):
@@ -210,15 +288,19 @@ def plan_changes(db: Session, rs: RowSizes) -> dict:
     for area, n in sorted(rs.wall.items()):
         per_row.append({"row": "Wall front" if area == "WALL_FRONT" else "Wall back", "levels": n, "spots": n})
 
-    plan_hash = hashlib.sha256(json.dumps([create, reactivate, deactivate], separators=(",", ":")).encode()).hexdigest()
+    plan_hash = hashlib.sha256(json.dumps([create, reactivate, deactivate, create_off],
+                                          separators=(",", ":")).encode()).hexdigest()
     return {
-        "errors": rs.errors, "unconfirmed": rs.unconfirmed,
+        "errors": errors, "unconfirmed": rs.unconfirmed,
         "target_total": len(target), "existing_active": sum(1 for loc in existing.values() if loc.is_active),
-        "create": create, "reactivate": reactivate, "deactivate": deactivate,
-        "blocked": blocked, "stock_outside_table": outside, "per_row": per_row,
+        "create": create, "reactivate": reactivate, "deactivate": deactivate, "create_off": create_off,
+        "switched_off": sorted(rs.switched_off), "has_off_section": rs.has_off_section,
+        "warnings": _undo_warnings(db, rs, all_spots, existing, reactivate, deactivate),
+        "blocked": blocked, "stock_outside_table": stock_outside, "per_row": per_row,
         "specials": {c: k for c, k in rs.specials.items()},
         "plan_hash": plan_hash,
-        "can_apply": not rs.errors and not rs.unconfirmed and not blocked and bool(create or reactivate or deactivate),
+        "can_apply": not errors and not rs.unconfirmed and not blocked
+                     and bool(create or reactivate or deactivate or create_off),
     }
 
 
@@ -238,6 +320,10 @@ def apply_changes(db: Session, rs: RowSizes, plan_hash: str, user_id: int, sourc
         loc = Location(code=code, created_by=user_id, **target[code])
         db.add(loc)
         changes.append((loc, "CREATE"))
+    for code in plan["create_off"]:              # a switched-off spot of the table that did not exist yet
+        loc = Location(code=code, created_by=user_id, is_active=False, **target[code])
+        db.add(loc)
+        changes += [(loc, "CREATE"), (loc, "DEACTIVATE")]
     by_code = {loc.code: loc for loc in db.query(Location).filter(Location.code.in_(plan["reactivate"] + plan["deactivate"]))}
     for code, active, action in [(c, True, "REACTIVATE") for c in plan["reactivate"]] + \
                                 [(c, False, "DEACTIVATE") for c in plan["deactivate"]]:
@@ -251,5 +337,5 @@ def apply_changes(db: Session, rs: RowSizes, plan_hash: str, user_id: int, sourc
     for loc, action in changes:
         db.add(LocationChange(location_id=loc.id, action=action, source=source[:255], changed_by=user_id))
     db.flush()
-    return {"created": len(plan["create"]), "reactivated": len(plan["reactivate"]),
+    return {"created": len(plan["create"]) + len(plan["create_off"]), "reactivated": len(plan["reactivate"]),
             "deactivated": len(plan["deactivate"]), "active_now": plan["target_total"]}

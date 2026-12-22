@@ -33,6 +33,7 @@ from app.schemas import (
     InboundShipmentCreate,
     InboundShipmentResponse, InboundParseRequest, InboundApprovePayload, InboundRejectPayload,
     LocationImportPayload, EmptyRowsApplyPayload, LinkApplyPayload, UnlinkApplyPayload, GenderImportPayload,
+    SpotAddPayload, SpotSwitchPayload,
     StockScanMapPayload, StockScanCountPayload,
 )
 
@@ -624,12 +625,84 @@ def apply_gender_import(payload: GenderImportPayload, db: Session = Depends(get_
     return {"status": "ok", **result, "source": source}
 
 
-@app.get("/api/locations/summary", dependencies=ADMIN_ONLY)
+@app.get("/api/locations/summary", dependencies=SUPERVISOR_ONLY)
 def locations_summary(db: Session = Depends(get_db)):
     from app.models import Location
     rows = (db.query(Location.location_type, Location.area, Location.is_active, func.count(Location.id))
             .group_by(Location.location_type, Location.area, Location.is_active).all())
     return [{"type": t, "area": a, "active": act, "count": n} for t, a, act, n in rows]
+
+
+# ---- Spots from /locations (ADMIN or MANAGER): add, switch off / on, layout download. Logic: app/location_spots.py.
+@app.get("/api/locations/layout", dependencies=SUPERVISOR_ONLY)
+def locations_layout(db: Session = Depends(get_db)):
+    """READ ONLY: each row's size, the wall, special spots and switched-off spots."""
+    from app.location_spots import current_layout
+    return current_layout(db)
+
+
+@app.get("/api/locations/layout.xlsx", dependencies=SUPERVISOR_ONLY)
+def locations_layout_xlsx(db: Session = Depends(get_db)):
+    """READ ONLY: the live layout as the row-size workbook (imports back with no change)."""
+    from datetime import date
+    from app.location_spots import layout_workbook
+    return Response(content=layout_workbook(db),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="part2_layout_{date.today().isoformat()}.xlsx"',
+                             "Cache-Control": "no-store"})
+
+
+def _spot_add_request(payload: SpotAddPayload) -> dict:
+    return payload.model_dump(exclude={"note", "plan_hash"})
+
+
+@app.post("/api/locations/spots/add/preview", dependencies=SUPERVISOR_ONLY)
+def spots_add_preview(payload: SpotAddPayload, db: Session = Depends(get_db)):
+    from app.location_spots import plan_add
+    plan = plan_add(db, _spot_add_request(payload))
+    db.rollback()
+    return plan
+
+
+@app.post("/api/locations/spots/add/apply")
+def spots_add_apply(payload: SpotAddPayload, db: Session = Depends(get_db),
+                    user: WarehouseUser = Depends(require_supervisor)):
+    """Create exactly the previewed spots, each recorded (CREATE) with this user."""
+    from app.location_spots import apply_add
+    if not payload.plan_hash:
+        raise HTTPException(status_code=400, detail="Preview first. Nothing was changed.")
+    try:
+        result = apply_add(db, _spot_add_request(payload), payload.plan_hash, user.id, _actor_name(user), payload.note)
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    return {"status": "ok", **result}
+
+
+@app.post("/api/locations/spots/switch/preview", dependencies=SUPERVISOR_ONLY)
+def spots_switch_preview(payload: SpotSwitchPayload, db: Session = Depends(get_db)):
+    from app.location_spots import plan_switch
+    plan = plan_switch(db, payload.codes, payload.on)
+    db.rollback()
+    return plan
+
+
+@app.post("/api/locations/spots/switch/apply")
+def spots_switch_apply(payload: SpotSwitchPayload, db: Session = Depends(get_db),
+                       user: WarehouseUser = Depends(require_supervisor)):
+    """Switch exactly the previewed spots off / on, each recorded (DEACTIVATE / REACTIVATE) with this user and reason."""
+    from app.location_spots import apply_switch
+    if not payload.plan_hash:
+        raise HTTPException(status_code=400, detail="Preview first. Nothing was changed.")
+    try:
+        result = apply_switch(db, payload.codes, payload.on, payload.plan_hash, user.id, _actor_name(user),
+                              payload.reason)
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    return {"status": "ok", **result}
 
 
 @app.get("/api/locations/empty-rows/preview", dependencies=ADMIN_ONLY)
@@ -747,17 +820,23 @@ def _filter_label_row(q, row: str):
     raise HTTPException(status_code=400, detail="row must be a row number, WALL or SPECIAL.")
 
 
-def _label_size(size: Optional[str]):
-    """(width, height, qr_template, base) from the settings, with the size chosen for this print if given."""
-    from app.location_labels import chosen_size, label_settings
-    width, height, qr_template, base = label_settings()
+def _label_format(size: Optional[str], start: Optional[str]):
+    """(size key, start position): the size chosen for this print (else the setting) and, for Avery 6240 sheets,
+    the first label position. 400 on anything not understood: nothing is guessed."""
+    from app.label_sheets import parse_start
+    from app.location_labels import SHEET_SIZES, chosen_size, label_settings
     try:
-        chosen = chosen_size(size)
+        key = chosen_size(size) or label_settings()
+        first = parse_start(start)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    if chosen:
-        width, height = chosen
-    return width, height, qr_template, base
+    if first != 1 and key not in SHEET_SIZES:
+        raise HTTPException(status_code=400, detail="Start position is only for Avery 6240 sheets.")
+    return key, first
+
+
+def _labels_pdf_name(name: str, count: int, key: str) -> str:
+    return f"part2_labels_{name}_{count}_{'avery6240' if key == '6240' else key + 'in'}.pdf"
 
 
 def _label_selection(db: Session, codes: str) -> dict:
@@ -778,15 +857,17 @@ def location_labels_pdf(
     row: Optional[str] = Query(None, description="One row number, or WALL, or SPECIAL"),
     all: bool = Query(False, description="Every active spot"),
     codes: Optional[str] = Query(None, description="Print many: codes and ranges, e.g. R3-S5-L2, R8-S30-L1..R8-S32-L4"),
-    size: Optional[str] = Query(None, description="4x6 or 4x2 (default: the LOCATION_LABEL_SIZE setting)"),
+    size: Optional[str] = Query(None, description="4x6, 4x2 or 6240 (default: the LOCATION_LABEL_SIZE setting)"),
+    start: Optional[str] = Query(None, description="Avery 6240 only: first label position 1-30 (1 = top left)"),
     db: Session = Depends(get_db),
 ):
-    """Zebra thermal labels (one per page) for active Part 2 locations. Size and QR content: app/location_labels.py."""
+    """Location labels (Code 128) for active Part 2 locations: Zebra 4x6 / 4x2 or Avery 6240 sheets.
+    Layouts: app/location_labels.py."""
     from app.location_labels import MAX_LABELS, build_labels_pdf, label_order, normalize_scan
     from app.models import Location
     if sum(bool(x) for x in (code, row, all, codes)) != 1:
         raise HTTPException(status_code=400, detail="Choose exactly one: code, row, all, or codes.")
-    width, height, qr_template, base = _label_size(size)
+    key, first = _label_format(size, start)
     if codes:
         sel = _label_selection(db, codes)
         if sel["errors"]:
@@ -797,8 +878,7 @@ def location_labels_pdf(
         locations, name = sel["print"], "selection"
         if not locations:
             raise HTTPException(status_code=404, detail="No active location in this selection. Nothing to print.")
-        return _pdf_response(build_labels_pdf(locations, base, width, height, qr_template),
-                             f"part2_labels_{name}_{len(locations)}_{width:g}x{height:g}in.pdf")
+        return _pdf_response(build_labels_pdf(locations, key, first), _labels_pdf_name(name, len(locations), key))
     q = db.query(Location).filter(Location.is_active.is_(True))
     if code:
         q = q.filter(Location.code == normalize_scan(code))
@@ -811,8 +891,7 @@ def location_labels_pdf(
     locations = sorted(q.all(), key=label_order)
     if not locations:
         raise HTTPException(status_code=404, detail="No active location matches. Nothing to print.")
-    pdf = build_labels_pdf(locations, base, width, height, qr_template)
-    return _pdf_response(pdf, f"part2_labels_{name}_{len(locations)}_{width:g}x{height:g}in.pdf")
+    return _pdf_response(build_labels_pdf(locations, key, first), _labels_pdf_name(name, len(locations), key))
 
 
 @app.get("/api/locations/labels/selection", dependencies=SUPERVISOR_ONLY)
@@ -828,17 +907,18 @@ def location_label_selection(codes: str = Query(..., description="Codes and rang
 
 
 @app.get("/api/locations/labels/test.pdf", dependencies=SUPERVISOR_ONLY)
-def location_test_label(size: Optional[str] = Query(None, description="4x6 or 4x2"),
+def location_test_label(size: Optional[str] = Query(None, description="4x6, 4x2 or 6240"),
+                        start: Optional[str] = Query(None, description="Avery 6240 only: position 1-30"),
                         code: Optional[str] = Query(None, description="Code to print (default R8-S32-L2)")):
-    """One test label with the real layout (QR + Code 128 + big address); reads and writes nothing."""
+    """One test label with the real layout (Code 128 + big address); reads and writes nothing."""
     from app.location_labels import TEST_LABEL_CODE, build_labels_pdf, test_label_location
-    width, height, qr_template, base = _label_size(size)
+    key, first = _label_format(size, start)
     try:
         loc = test_label_location(code or TEST_LABEL_CODE)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return _pdf_response(build_labels_pdf([loc], base, width, height, qr_template),
-                         f"test_label_{loc.code}_{width:g}x{height:g}in.pdf")
+    return _pdf_response(build_labels_pdf([loc], key, first),
+                         f"test_label_{loc.code}_{'avery6240' if key == '6240' else key + 'in'}.pdf")
 
 
 @app.get("/api/locations/codes", dependencies=SUPERVISOR_ONLY)
@@ -2722,10 +2802,12 @@ if os.path.exists(static_dir):
 
     @app.get("/locations")
     def serve_locations_page(request: Request, db: Session = Depends(get_db)):
+        """ADMIN or MANAGER. Managers see labels, spots and the layout download; the import, empty-row cleanup,
+        linking and unlinking sections are admin-only (hidden in the page and refused by their APIs)."""
         user = get_optional_user(request, db)
         if not user:
-            return RedirectResponse(url="/login", status_code=302)
-        if user.role != "ADMIN":
+            return RedirectResponse(url="/login?next=/locations", status_code=302)
+        if user.role not in ("ADMIN", "MANAGER"):
             return RedirectResponse(url="/", status_code=302)
         return FileResponse(os.path.join(static_dir, "locations.html"))
 
