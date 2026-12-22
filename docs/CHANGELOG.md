@@ -1,5 +1,13 @@
 # Changelog
 
+## Fix: dashboard style search and QUICK buttons (branch `fix/dashboard-search`, not deployed)
+
+No migration, no database change.
+- The cleanup deleted `inbound_client.js`, which also held `jsArg()`, still used by `app.js` for the QUICK buttons, the
+  search dropdown, the selected-style chips and the Line / Row map. `jsArg()` now lives in `app.js` (`?v=37.1`).
+- `tests/test_static_pages.py`: every function the dashboard and Sheet Entry call must exist in their scripts, and the elements the
+  dashboard search needs must be in `index.html`. Runs without node.
+
 ## Cleanup: header title / badge, Add Receiving + Inbound Queue, Photo AI Scan, QR header button (branch `cleanup/header-receiving-photo-ai`, not deployed)
 
 No migration, no database change: the `inbound_shipments` / `inbound_shipment_items` tables and their rows stay

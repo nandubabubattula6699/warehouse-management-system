@@ -1099,6 +1099,18 @@ function escapeHtml(str) {
     .replace(/'/g, "&#039;");
 }
 
+// Safely pass a value as a JavaScript string argument inside an inline HTML event handler,
+// e.g. onclick="addStyleToSelection(${jsArg(style)})". JSON-encodes (JS string context), then
+// HTML-escapes (attribute context). escapeHtml() alone is NOT enough there because the browser
+// decodes &#039; back into a quote before running the handler.
+function jsArg(value) {
+  return JSON.stringify(value === null || value === undefined ? "" : String(value))
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
 
 // ================= 50,000+ SQ FT 2-PART WAREHOUSE MAP FUNCTIONS (CLEAN LIGHT THEME) =================
 let warehouseOverviewData = null;
