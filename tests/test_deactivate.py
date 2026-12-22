@@ -89,8 +89,6 @@ def test_deactivate_hides_row_everywhere_and_keeps_history(manager, anon, db):
     stock = anon.get("/api/internal/locations/stock", params={"line": "1", "section": "1"}, headers=INTERNAL)
     assert stock.status_code == 200
     assert [i["item_id"] for i in stock.json()["items"]] == [keep.id]
-    look = anon.get("/api/internal/styles/lookup", params={"style": "ZZ1"}, headers=INTERNAL)
-    assert look.status_code == 200 and look.json()["items"] == []
 
     # history is still visible in the movement log
     assert any(m["movement_type"] == "DEACTIVATE" for m in manager.get("/api/movements").json())

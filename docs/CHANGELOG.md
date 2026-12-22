@@ -1,5 +1,26 @@
 # Changelog
 
+## Cleanup: header title / badge, Add Receiving + Inbound Queue, Photo AI Scan, QR header button (branch `cleanup/header-receiving-photo-ai`, not deployed)
+
+No migration, no database change: the `inbound_shipments` / `inbound_shipment_items` tables and their rows stay
+(2 shipments on production), and so do their model classes (feature removed, table and history kept). Old
+`RECEIVING` stock movements stay in the history.
+- Dashboard header: the title "Alexander Warehouse • Location Lookup" and the Records badge are gone.
+- Add Receiving removed completely: header, mobile "Receive" and Sheet Entry buttons; the 6 modals on the dashboard
+  and on Sheet Entry (intake, document upload / AI, staging, admin approval, document preview, manual receiving);
+  `inbound_client.js` and the receiving part of `app.js`; routes `POST /api/receiving` and `/api/inbound/*`
+  (parse-docs, shipments, approve, reject, delete); `app/llm_parser.py` (Gemini); the schemas. The Inbound Queue was
+  part of it (approval of those shipments) and is gone too. Stock comes in through Sheet Entry, Add Stock, Map.
+- Photo AI Scan removed completely: the buttons, the `/scan` gateway, the local auto-start of vision-llm-service,
+  `/api/internal/catalog` and `/api/internal/styles/lookup` (only vision used them) and `services/vision-llm-service/`.
+- "QR Labels (4x6)" header buttons removed (dashboard and Sheet Entry). These were the Allbirds pick-station QR labels
+  (Part 1), not Part 2 location labels: Sheet Entry keeps a small link "Allbirds pick-station labels (Part 1)" to
+  `/pick/labels`. picking-service and the `/pick` gateway are unchanged.
+- Env vars no longer read: `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_MODEL`, `VISION_SERVICE_URL`.
+- After deploy (by hand, not in this branch): the Railway services `vision-llm-service` and `receiving-check-dev` are
+  no longer used by the app.
+- `app.js?v=37.0`, `auth_client.js?v=37.0`.
+
 ## Labels: Avery 6240, location labels Code 128 only; spots from /locations (branch `feature/labels-and-spots`, not deployed)
 
 No migration (location changes use the existing `location_changes` actions CREATE / DEACTIVATE / REACTIVATE).

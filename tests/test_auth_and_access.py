@@ -47,7 +47,7 @@ def test_staff_can_read_but_not_change_stock(staff, db):
     assert staff.post(f"/api/items/{item.id}/adjust", json={"change_amount": -1}).status_code == 403
     assert staff.delete(f"/api/items/{item.id}").status_code == 403
     assert staff.get("/api/export-csv").status_code == 403
-    assert staff.post("/api/inbound/shipments/1/approve", json={}).status_code == 403
+    assert staff.delete("/api/admin/users/999").status_code == 403
 
 
 def test_manager_can_change_stock_but_not_approve(manager, db):
@@ -56,13 +56,13 @@ def test_manager_can_change_stock_but_not_approve(manager, db):
     db.commit()
     assert manager.post(f"/api/items/{item.id}/adjust", json={"change_amount": -1}).status_code == 200
     assert manager.get("/api/export-csv").status_code == 200
-    assert manager.post("/api/inbound/shipments/999/approve", json={}).status_code == 403
+    assert manager.delete("/api/admin/users/999").status_code == 403
     assert manager.get("/api/admin/users").status_code == 403
 
 
-def test_admin_reaches_approve(admin):
-    # 404 (shipment missing) proves the admin passed the access check.
-    assert admin.post("/api/inbound/shipments/999/approve", json={}).status_code == 404
+def test_admin_reaches_admin_only_route(admin):
+    # 404 (user missing) proves the admin passed the access check.
+    assert admin.delete("/api/admin/users/999").status_code == 404
 
 
 def test_signup_ignores_requested_role_and_requires_approval(anon, db):

@@ -43,10 +43,6 @@ os.environ.pop("POSTGRES_URL", None)
 os.environ["INTERNAL_API_KEY"] = "test-internal-key-0123456789"
 os.environ["ALLOWED_ORIGINS"] = "https://allowed.example"
 os.environ["PICKING_SERVICE_URL"] = "http://127.0.0.1:9"  # never auto-start child services in tests
-os.environ["VISION_SERVICE_URL"] = "http://127.0.0.1:9"
-os.environ.pop("GEMINI_API_KEY", None)
-os.environ.pop("GOOGLE_API_KEY", None)
-os.environ.pop("GEMINI_MODEL", None)
 
 
 def _ensure_database_exists(url: str) -> None:

@@ -17,8 +17,7 @@ from sqlalchemy import func, or_, distinct
 
 from app.database import get_db, require_current_schema, SessionLocal
 from app.gender import gender_label, parse_gender, require_part1
-from app.models import InventoryItem, StockMovement, WarehouseUser, InboundShipment, InboundShipmentItem
-from app.llm_parser import parse_inbound_documents, DocumentParserError
+from app.models import InventoryItem, StockMovement, WarehouseUser
 from app.auth import (
     SESSION_COOKIE_NAME, hash_password, verify_password,
     get_optional_user, require_user, require_supervisor, require_admin
@@ -29,9 +28,6 @@ from app.location_links import part2_location_id
 from app.schemas import (
     ItemCreate, ItemUpdatePayload, ItemResponse, StockAdjustPayload, SetQuantityPayload, WarehouseStats,
     SheetSubmitPayload, BulkDeletePayload, StyleRenamePayload,
-    ReceivingPayload,
-    InboundShipmentCreate,
-    InboundShipmentResponse, InboundParseRequest, InboundApprovePayload, InboundRejectPayload,
     LocationImportPayload, EmptyRowsApplyPayload, LinkApplyPayload, UnlinkApplyPayload, GenderImportPayload,
     SpotAddPayload, SpotSwitchPayload,
     StockScanMapPayload, StockScanCountPayload,
@@ -95,7 +91,6 @@ async def lifespan(app: FastAPI):
 
     local_services = [
         ("picking-service", "PICKING_SERVICE_URL", 8001, "segno"),
-        ("vision-llm-service", "VISION_SERVICE_URL", 8002, "rapidocr_onnxruntime"),
     ]
     for folder, url_env, port, check_mod in local_services:
         svc_dir = os.path.join(services_root, folder)
@@ -131,7 +126,7 @@ app = FastAPI(
 
 @app.exception_handler(IntegrityError)
 async def _integrity_error_to_409(request: Request, exc: IntegrityError):
-    # e.g. a second active row for the same slot (create, edit, reactivate, rename, receiving).
+    # e.g. a second active row for the same slot (create, edit, reactivate, rename, sheet entry).
     # The request's session is rolled back and closed by get_db; nothing was saved.
     return JSONResponse(status_code=409, content={"detail": _integrity_message(exc)})
 
@@ -2001,447 +1996,6 @@ def admin_delete_user(
     return {"status": "ok"}
 
 
-@app.post("/api/receiving", dependencies=LOGIN_REQUIRED)
-def receive_stock(payload: ReceivingPayload, db: Session = Depends(get_db)):
-    """
-    Dedicated Inbound Stock Receiving Endpoint for Manager & Admin.
-    Checks in incoming inventory, creates or merges into shelf location,
-    and logs a StockMovement audit record with type 'RECEIVING'.
-    """
-    style = payload.style.strip().upper()
-    if not style:
-        raise HTTPException(status_code=400, detail="Style code is required.")
-    color = (payload.color or "STANDARD").strip().upper()
-    size = (payload.size or "OS").strip().upper()
-    line = payload.line.strip() if payload.line and payload.line.strip() else None
-    row_pos = payload.row_pos.strip() if payload.row_pos and payload.row_pos.strip() else None
-    section = payload.section.strip() if payload.section and payload.section.strip() else None
-    level = payload.level.strip() if payload.level and payload.level.strip() else None
-    box_num = payload.box_num.strip() if payload.box_num and payload.box_num.strip() else None
-    staff = (payload.staff_name or "Warehouse Manager").strip()
-    po = (payload.po_number or "").strip()
-    notes = (payload.notes or "").strip()
-    reason = f"Inbound Receiving PO: {po}" if po else (notes or "Inbound Stock Receiving")
-
-    loc_meta = build_location_info(
-        style=style,
-        line=line,
-        section=section,
-        level=level,
-        row_pos=row_pos,
-        box_num=box_num
-    )
-
-    q = db.query(InventoryItem).filter(
-        ACTIVE_ITEM,
-        func.upper(InventoryItem.style) == style,
-        func.upper(func.coalesce(InventoryItem.color, "STANDARD")) == color,
-        func.upper(func.coalesce(InventoryItem.size, "OS")) == size,
-        func.coalesce(InventoryItem.line, "") == (loc_meta["line"] or ""),
-        func.coalesce(InventoryItem.section, "") == (loc_meta["section"] or ""),
-        func.coalesce(InventoryItem.level, "") == (loc_meta["level"] or ""),
-        func.coalesce(InventoryItem.row_pos, "") == (loc_meta["row_pos"] or ""),
-    )
-    if loc_meta["box_num"]:
-        target = q.filter(func.coalesce(InventoryItem.box_num, "") == loc_meta["box_num"]).first()
-    else:
-        target = q.first()
-    spot_id = part2_location_id(db, loc_meta)
-
-    if target:
-        target.location_id = spot_id
-        target.quantity += payload.quantity
-        if payload.pcs_per_box:
-            target.pcs_per_box = payload.pcs_per_box
-        db.add(StockMovement(
-            item_id=target.id,
-            style=target.style,
-            change_amount=payload.quantity,
-            quantity_after=target.quantity,
-            movement_type="RECEIVING",
-            reason=reason,
-            staff_name=staff
-        ))
-        db.commit()
-        db.refresh(target)
-        return {
-            "status": "success",
-            "action": "merged",
-            "item": ItemResponse.model_validate(target),
-            "message": f"Added {payload.quantity} pcs to existing location {target.location} (New Stock: {target.quantity} pcs)",
-            "location": target.location
-        }
-    else:
-        brand = payload.brand or loc_meta["brand"]
-        new_item = InventoryItem(
-            style=style,
-            brand=brand,
-            warehouse_part=loc_meta["warehouse_part"],
-            placement_type=loc_meta["placement_type"],
-            location_code=loc_meta["location_code"],
-            location=loc_meta["location"],
-            color=color,
-            size=size,
-            line=loc_meta["line"],
-            section=loc_meta["section"],
-            level=loc_meta["level"],
-            row_pos=loc_meta["row_pos"],
-            box_num=loc_meta["box_num"],
-            pcs_per_box=payload.pcs_per_box,
-            quantity=payload.quantity,
-            location_id=spot_id,
-        )
-        db.add(new_item)
-        db.commit()
-        db.refresh(new_item)
-        db.add(StockMovement(
-            item_id=new_item.id,
-            style=new_item.style,
-            change_amount=payload.quantity,
-            quantity_after=new_item.quantity,
-            movement_type="RECEIVING",
-            reason=reason,
-            staff_name=staff
-        ))
-        db.commit()
-        return {
-            "status": "success",
-            "action": "created",
-            "item": ItemResponse.model_validate(new_item),
-            "message": f"Received {new_item.quantity} pcs at new location {new_item.location}",
-            "location": new_item.location
-        }
-
-
-# ================= MULTI-PALLET INBOUND RECEIVING & ADMIN APPROVAL ENDPOINTS =================
-
-@app.post("/api/inbound/parse-docs", dependencies=LOGIN_REQUIRED)
-def api_parse_inbound_documents(payload: InboundParseRequest):
-    """
-    Multimodal AI document reader: Reads photographs/scans of Packing List & Commercial Invoice,
-    extracts all products, styles, colors, sizes, box counts, and total pieces.
-    """
-    try:
-        extracted = parse_inbound_documents(
-            packing_list_data=payload.packing_list_data,
-            commercial_invoice_data=payload.commercial_invoice_data,
-            packing_list_filename=payload.packing_list_filename,
-            commercial_invoice_filename=payload.commercial_invoice_filename,
-            raw_text=payload.raw_text
-        )
-    except DocumentParserError as e:
-        print(f"[Inbound AI] {e.status_code}: {e.message}", flush=True)
-        raise HTTPException(status_code=e.status_code, detail=e.message)
-    return {"status": "success", "data": extracted}
-
-
-@app.post("/api/inbound/shipments", response_model=InboundShipmentResponse, dependencies=LOGIN_REQUIRED)
-def create_inbound_shipment(payload: InboundShipmentCreate, db: Session = Depends(get_db)):
-    """
-    Manager stages and submits a verified inbound shipment (1 to 20 pallets, 8 to 40 boxes/pallet)
-    with assigned warehouse shelf locations for Admin Approval.
-    """
-    from datetime import datetime
-    import os
-
-    for n, it in enumerate(payload.items, start=1):
-        if not (it.style or "").strip():
-            raise HTTPException(status_code=400, detail=f"Line #{n}: style is required.")
-        if (it.quantity or 0) < 0:
-            raise HTTPException(status_code=400, detail=f"Line #{n} ({it.style}): quantity cannot be negative.")
-
-    shipment_num = payload.shipment_number
-    if not shipment_num or not shipment_num.strip():
-        date_str = datetime.utcnow().strftime("%Y%m%d")
-        rand_hex = os.urandom(2).hex().upper()
-        shipment_num = f"SHP-{date_str}-{rand_hex}"
-
-    tot_boxes = sum(i.box_count or 1 for i in payload.items) if payload.items else (payload.total_boxes or 0)
-    tot_units = sum(i.quantity or 0 for i in payload.items) if payload.items else (payload.total_units or 0)
-
-    shipment = InboundShipment(
-        shipment_number=shipment_num,
-        po_number=payload.po_number,
-        carrier_vendor=payload.carrier_vendor,
-        pallets_count=payload.pallets_count or 1,
-        total_boxes=tot_boxes,
-        total_units=tot_units,
-        status="PENDING_APPROVAL",
-        packing_list_filename=payload.packing_list_filename,
-        packing_list_data=payload.packing_list_data,
-        commercial_invoice_filename=payload.commercial_invoice_filename,
-        commercial_invoice_data=payload.commercial_invoice_data,
-        ai_extracted_raw=payload.ai_extracted_raw,
-        notes=payload.notes,
-        created_by=payload.created_by or "Warehouse Manager",
-        created_at=datetime.utcnow()
-    )
-    db.add(shipment)
-    db.flush()
-
-    for it in payload.items:
-        style_clean = it.style.strip().upper()
-        line_clean = it.line.strip() if it.line and it.line.strip() else None
-        row_clean = it.row_pos.strip() if it.row_pos and it.row_pos.strip() else None
-        sec_clean = it.section.strip() if it.section and it.section.strip() else None
-        lvl_clean = it.level.strip() if it.level and it.level.strip() else None
-        box_clean = it.box_num.strip() if it.box_num and it.box_num.strip() else None
-
-        loc_meta = build_location_info(
-            style=style_clean,
-            line=line_clean,
-            section=sec_clean,
-            level=lvl_clean,
-            row_pos=row_clean,
-            box_num=box_clean
-        )
-
-        item_row = InboundShipmentItem(
-            shipment_id=shipment.id,
-            style=style_clean,
-            brand=it.brand or loc_meta["brand"],
-            warehouse_part=loc_meta["warehouse_part"],
-            color=(it.color or "STANDARD").strip().upper(),
-            size=(it.size or "OS").strip().upper(),
-            line=loc_meta["line"],
-            row_pos=loc_meta["row_pos"],
-            section=loc_meta["section"],
-            level=loc_meta["level"],
-            box_num=loc_meta["box_num"],
-            box_count=it.box_count or 1,
-            pcs_per_box=it.pcs_per_box,
-            quantity=it.quantity or 0,
-            expected_quantity=it.expected_quantity,
-            location=it.location or loc_meta["location"],
-            notes=it.notes
-        )
-        db.add(item_row)
-
-    db.commit()
-    db.refresh(shipment)
-    return shipment
-
-
-@app.get("/api/inbound/shipments", dependencies=LOGIN_REQUIRED)
-def list_inbound_shipments(
-    status_filter: Optional[str] = Query(None, description="PENDING_APPROVAL | APPROVED | REJECTED"),
-    limit: int = 50,
-    db: Session = Depends(get_db)
-):
-    """
-    List inbound shipments with summary counts.
-    Used for Admin notification badge & history review.
-    """
-    q = db.query(InboundShipment)
-    if status_filter:
-        q = q.filter(InboundShipment.status == status_filter.upper())
-
-    shipments = q.order_by(InboundShipment.created_at.desc()).limit(limit).all()
-
-    pending_count = db.query(func.count(InboundShipment.id)).filter(
-        InboundShipment.status == "PENDING_APPROVAL"
-    ).scalar() or 0
-
-    approved_count = db.query(func.count(InboundShipment.id)).filter(
-        InboundShipment.status == "APPROVED"
-    ).scalar() or 0
-
-    return {
-        "pending_count": pending_count,
-        "approved_count": approved_count,
-        "total_count": len(shipments),
-        "shipments": [
-            {
-                "id": s.id,
-                "shipment_number": s.shipment_number,
-                "po_number": s.po_number,
-                "carrier_vendor": s.carrier_vendor,
-                "pallets_count": s.pallets_count,
-                "total_boxes": s.total_boxes,
-                "total_units": s.total_units,
-                "status": s.status,
-                "created_by": s.created_by,
-                "approved_by": s.approved_by,
-                "approved_at": s.approved_at.isoformat() if s.approved_at else None,
-                "created_at": s.created_at.isoformat() if s.created_at else None,
-                "items_count": len(s.items),
-                "has_packing_list": bool(s.packing_list_data or s.packing_list_filename),
-                "has_commercial_invoice": bool(s.commercial_invoice_data or s.commercial_invoice_filename)
-            }
-            for s in shipments
-        ]
-    }
-
-
-@app.get("/api/inbound/shipments/{shipment_id}", response_model=InboundShipmentResponse, dependencies=LOGIN_REQUIRED)
-def get_inbound_shipment_detail(shipment_id: int, db: Session = Depends(get_db)):
-    """Retrieve full shipment details, line items, and document scan preview."""
-    shipment = db.query(InboundShipment).filter(InboundShipment.id == shipment_id).first()
-    if not shipment:
-        raise HTTPException(status_code=404, detail="Inbound shipment not found.")
-    return shipment
-
-
-@app.post("/api/inbound/shipments/{shipment_id}/approve", dependencies=ADMIN_ONLY)
-def approve_inbound_shipment(
-    shipment_id: int,
-    payload: InboundApprovePayload,
-    db: Session = Depends(get_db)
-):
-    """
-    ADMIN CONFIRMATION:
-    When Admin clicks Confirm, all verified line items in the shipment
-    are automatically committed to PostgreSQL inventory and recorded in the audit trail.
-    """
-    from datetime import datetime
-
-    shipment = db.query(InboundShipment).filter(InboundShipment.id == shipment_id).with_for_update().first()
-    if not shipment:
-        raise HTTPException(status_code=404, detail="Inbound shipment not found.")
-    if shipment.status == "APPROVED":
-        raise HTTPException(status_code=400, detail="Shipment has already been approved.")
-
-    admin_name = (payload.approved_by or "Nandu (Admin)").strip()
-    reason_note = f"Approved Inbound Shipment {shipment.shipment_number} (PO: {shipment.po_number or 'N/A'}, Pallets: {shipment.pallets_count})"
-    if payload.notes:
-        reason_note += f" - {payload.notes.strip()}"
-
-    created_records = 0
-    merged_records = 0
-    total_units_committed = 0
-
-    for it in shipment.items:
-        if it.quantity <= 0:
-            continue
-
-        loc_meta = build_location_info(
-            style=it.style,
-            line=it.line,
-            section=it.section,
-            level=it.level,
-            row_pos=it.row_pos,
-            box_num=it.box_num
-        )
-
-        q = db.query(InventoryItem).filter(
-            ACTIVE_ITEM,
-            func.upper(InventoryItem.style) == it.style.upper(),
-            func.upper(func.coalesce(InventoryItem.color, "STANDARD")) == it.color.upper(),
-            func.upper(func.coalesce(InventoryItem.size, "OS")) == it.size.upper(),
-            func.coalesce(InventoryItem.line, "") == (loc_meta["line"] or ""),
-            func.coalesce(InventoryItem.section, "") == (loc_meta["section"] or ""),
-            func.coalesce(InventoryItem.level, "") == (loc_meta["level"] or ""),
-            func.coalesce(InventoryItem.row_pos, "") == (loc_meta["row_pos"] or ""),
-        )
-        if loc_meta["box_num"]:
-            target = q.filter(func.coalesce(InventoryItem.box_num, "") == loc_meta["box_num"]).first()
-        else:
-            target = q.first()
-        spot_id = part2_location_id(db, loc_meta, label=f"{it.style.upper()}: ")
-
-        if target:
-            target.location_id = spot_id
-            target.quantity += it.quantity
-            if it.pcs_per_box:
-                target.pcs_per_box = it.pcs_per_box
-            merged_records += 1
-            total_units_committed += it.quantity
-
-            db.add(StockMovement(
-                item_id=target.id,
-                style=target.style,
-                change_amount=it.quantity,
-                quantity_after=target.quantity,
-                movement_type="INBOUND_SHIPMENT_APPROVED",
-                reason=reason_note,
-                staff_name=admin_name
-            ))
-        else:
-            new_item = InventoryItem(
-                style=it.style.upper(),
-                brand=it.brand or loc_meta["brand"],
-                warehouse_part=loc_meta["warehouse_part"],
-                placement_type=loc_meta["placement_type"],
-                location_code=loc_meta["location_code"],
-                location=it.location or loc_meta["location"],
-                color=it.color.upper(),
-                size=it.size.upper(),
-                line=loc_meta["line"],
-                section=loc_meta["section"],
-                level=loc_meta["level"],
-                row_pos=loc_meta["row_pos"],
-                box_num=loc_meta["box_num"],
-                pcs_per_box=it.pcs_per_box,
-                quantity=it.quantity,
-                location_id=spot_id,
-            )
-            db.add(new_item)
-            db.flush()
-            created_records += 1
-            total_units_committed += it.quantity
-
-            db.add(StockMovement(
-                item_id=new_item.id,
-                style=new_item.style,
-                change_amount=it.quantity,
-                quantity_after=new_item.quantity,
-                movement_type="INBOUND_SHIPMENT_APPROVED",
-                reason=reason_note,
-                staff_name=admin_name
-            ))
-
-    shipment.status = "APPROVED"
-    shipment.approved_by = admin_name
-    shipment.approved_at = datetime.utcnow()
-    if payload.notes:
-        shipment.notes = f"{shipment.notes or ''}\n[Admin Notes]: {payload.notes.strip()}".strip()
-
-    db.commit()
-
-    return {
-        "status": "success",
-        "message": f"Successfully approved {shipment.shipment_number}! {total_units_committed:,} pieces committed to PostgreSQL across {len(shipment.items)} items ({merged_records} merged, {created_records} new locations).",
-        "shipment_id": shipment.id,
-        "total_units_committed": total_units_committed,
-        "merged_records": merged_records,
-        "created_records": created_records
-    }
-
-
-@app.post("/api/inbound/shipments/{shipment_id}/reject", dependencies=ADMIN_ONLY)
-def reject_inbound_shipment(
-    shipment_id: int,
-    payload: InboundRejectPayload,
-    db: Session = Depends(get_db)
-):
-    """Admin rejects shipment with revision instructions."""
-
-    shipment = db.query(InboundShipment).filter(InboundShipment.id == shipment_id).first()
-    if not shipment:
-        raise HTTPException(status_code=404, detail="Inbound shipment not found.")
-
-    shipment.status = "REJECTED"
-    admin_name = (payload.rejected_by or "Nandu (Admin)").strip()
-    shipment.notes = f"{shipment.notes or ''}\n[Rejected by {admin_name}]: {payload.reason.strip()}".strip()
-    db.commit()
-
-    return {"status": "success", "message": f"Shipment {shipment.shipment_number} rejected: {payload.reason}"}
-
-
-@app.delete("/api/inbound/shipments/{shipment_id}", dependencies=ADMIN_ONLY)
-def delete_inbound_shipment(shipment_id: int, db: Session = Depends(get_db)):
-    """Delete draft or rejected shipment."""
-    shipment = db.query(InboundShipment).filter(InboundShipment.id == shipment_id).first()
-    if not shipment:
-        raise HTTPException(status_code=404, detail="Inbound shipment not found.")
-    if shipment.status == "APPROVED":
-        raise HTTPException(status_code=400, detail="Cannot delete an approved shipment.")
-
-    db.delete(shipment)
-    db.commit()
-    return {"status": "success", "message": f"Shipment {shipment.shipment_number} deleted."}
-
-
 # ======================================================================================
 # INTERNAL SERVICE API (service-to-service only)
 # Used by other microservices (e.g. picking-service). Protected by a shared secret in the
@@ -2451,7 +2005,7 @@ def delete_inbound_shipment(shipment_id: int, db: Session = Depends(get_db)):
 # No default: if INTERNAL_API_KEY is unset, every /api/internal/* call is refused (503).
 INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY", "").strip()
 if not INTERNAL_API_KEY:
-    print("[Internal API] WARNING: INTERNAL_API_KEY is not set — QR picking and vision lookups are disabled.", flush=True)
+    print("[Internal API] WARNING: INTERNAL_API_KEY is not set — QR picking is disabled.", flush=True)
 
 
 def require_internal_service(request: Request):
@@ -2589,116 +2143,15 @@ def internal_pick(
     }
 
 
-@app.get("/api/internal/catalog")
-def internal_catalog(
-    db: Session = Depends(get_db),
-    _: bool = Depends(require_internal_service),
-):
-    """Export live inventory styles, colors, sizes, and pcs_per_box for training vision-llm-service."""
-    from collections import Counter
-    rows = db.query(
-        InventoryItem.style,
-        InventoryItem.brand,
-        InventoryItem.color,
-        InventoryItem.size,
-        InventoryItem.pcs_per_box,
-        InventoryItem.quantity,
-    ).filter(ACTIVE_ITEM).all()
-
-    styles_map: dict = {}
-    colors_cnt: Counter = Counter()
-    sizes_cnt: Counter = Counter()
-    pcs_cnt: Counter = Counter()
-    qty_cnt: Counter = Counter()
-
-    for style, brand, color, size, pcs_per_box, qty in rows:
-        st = (style or "").strip().upper()
-        if not st:
-            continue
-        rec = styles_map.setdefault(st, {
-            "style": st,
-            "brand": (brand or "ALLBIRDS").upper(),
-            "colors": set(),
-            "sizes": set(),
-            "pcs_per_box": set(),
-        })
-        col = (color or "").strip().upper()
-        if col and col != "STANDARD":
-            rec["colors"].add(col)
-            colors_cnt[col] += 1
-        sz = (size or "").strip().upper()
-        if sz:
-            rec["sizes"].add(sz)
-            sizes_cnt[sz] += 1
-        if pcs_per_box and pcs_per_box > 0:
-            rec["pcs_per_box"].add(int(pcs_per_box))
-            pcs_cnt[int(pcs_per_box)] += 1
-        if qty and qty > 0:
-            qty_cnt[int(qty)] += 1
-
-    return {
-        "styles": [
-            {
-                "style": v["style"],
-                "brand": v["brand"],
-                "colors": sorted(v["colors"]),
-                "sizes": sorted(v["sizes"]),
-                "pcs_per_box": sorted(v["pcs_per_box"]),
-            }
-            for v in sorted(styles_map.values(), key=lambda x: x["style"])
-        ],
-        "colors": [k for k, _ in colors_cnt.most_common()],
-        "sizes": [k for k, _ in sizes_cnt.most_common()],
-        "common_pcs_per_box": [k for k, _ in pcs_cnt.most_common(30)],
-        "common_quantities": [k for k, _ in qty_cnt.most_common(40)],
-    }
-
-
-@app.get("/api/internal/styles/lookup")
-def internal_style_lookup(
-    style: str = Query(...),
-    color: Optional[str] = Query(None),
-    db: Session = Depends(get_db),
-    _: bool = Depends(require_internal_service),
-):
-    """Return live rack locations and quantities for a scanned style (used by vision-llm-service)."""
-    q = db.query(InventoryItem).filter(ACTIVE_ITEM, func.upper(InventoryItem.style) == style.strip().upper())
-    items = q.order_by(InventoryItem.quantity.desc(), InventoryItem.location.asc()).limit(40).all()
-    if color:
-        cu = color.strip().upper()
-        colored = [i for i in items if (i.color or "").upper() == cu]
-        if colored:
-            items = colored
-    return {
-        "style": style.strip().upper(),
-        "items": [
-            {
-                "id": i.id,
-                "style": i.style,
-                "brand": i.brand,
-                "color": i.color,
-                "size": i.size,
-                "quantity": i.quantity,
-                "location": i.location,
-            }
-            for i in items
-        ],
-    }
-
-
 # ======================================================================================
-# API GATEWAY: forward /pick/* -> picking-service and /scan/* -> vision-llm-service.
+# API GATEWAY: forward /pick/* -> picking-service.
 # ======================================================================================
 
 PICKING_SERVICE_URL = os.getenv("PICKING_SERVICE_URL", "http://localhost:8001").rstrip("/")
-VISION_SERVICE_URL = os.getenv("VISION_SERVICE_URL", "http://localhost:8002").rstrip("/")
 _HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
                 "trailers", "transfer-encoding", "upgrade", "host", "content-length", "content-encoding"}
 # Never forward a client-supplied service key; the gateway adds it itself when allowed.
 _STRIP_FROM_CLIENT = {"x-internal-key"}
-
-# Vision endpoints that change the model: gateway adds X-Internal-Key only for logged-in Admin/Manager.
-_VISION_PROTECTED_PATHS = {"api/train", "api/feedback"}
 
 
 async def _proxy_to_service(request: Request, target_url: str, fallback_url: str, service_label: str,
@@ -2736,26 +2189,6 @@ async def gateway_picking_service(request: Request, path: str = ""):
     url = f"{PICKING_SERVICE_URL}/pick/{path}" if path else f"{PICKING_SERVICE_URL}/pick"
     fallback_url = f"http://127.0.0.1:8001/pick/{path}" if path else "http://127.0.0.1:8001/pick"
     return await _proxy_to_service(request, url, fallback_url, "Picking service")
-
-
-@app.api_route("/scan", methods=["GET", "POST"], include_in_schema=False)
-@app.api_route("/scan/{path:path}", methods=["GET", "POST", "PUT", "DELETE"], include_in_schema=False)
-async def gateway_vision_service(request: Request, path: str = ""):
-    url = f"{VISION_SERVICE_URL}/scan/{path}" if path else f"{VISION_SERVICE_URL}/scan"
-    fallback_url = f"http://127.0.0.1:8002/scan/{path}" if path else "http://127.0.0.1:8002/scan"
-    extra = None
-    if path.strip("/") in _VISION_PROTECTED_PATHS:
-        db = SessionLocal()
-        try:
-            user = get_optional_user(request, db)
-        finally:
-            db.close()
-        if not user or (user.role or "").upper() not in ("ADMIN", "MANAGER"):
-            raise HTTPException(status_code=403, detail="Admin or Manager login required to train the model.")
-        if not INTERNAL_API_KEY:
-            raise HTTPException(status_code=503, detail="Model training is disabled: INTERNAL_API_KEY is not set.")
-        extra = {"X-Internal-Key": INTERNAL_API_KEY}
-    return await _proxy_to_service(request, url, fallback_url, "Vision SLM service", extra_headers=extra)
 
 
 def _safe_next(next_url: Optional[str]) -> Optional[str]:
