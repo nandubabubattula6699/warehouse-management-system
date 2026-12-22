@@ -164,7 +164,7 @@ def test_writes_link_automatically_before_enforcement(manager, db, spots, monkey
     assert r.status_code == 201 and db.get(InventoryItem, r.json()["id"]).location_id is None
 
 
-def test_enforced_create_sheet_receiving_refuse_missing_spot(manager, db, spots, enforced):
+def test_enforced_create_and_sheet_refuse_missing_spot(manager, db, spots, enforced):
     r = manager.post("/api/items", json=_new_item("VDBP-040", "7", "40", "1"))
     assert r.status_code == 409 and "R7-S40-L1 is not an active location" in r.json()["detail"]
     r = manager.post("/api/sheet-submit", json={"rows": [
@@ -173,12 +173,6 @@ def test_enforced_create_sheet_receiving_refuse_missing_spot(manager, db, spots,
     ]})
     assert r.status_code == 409 and r.json()["detail"].startswith("Row #2 (VDBP-042): ")
     assert db.query(InventoryItem).count() == 0                           # whole sheet rolled back
-    r = manager.post("/api/receiving", json={"style": "VDBP-043", "row_pos": "15", "section": "Q", "level": "1",
-                                              "quantity": 5})
-    assert r.status_code == 409 and "Row 15 / Sec Q / Lvl 1" in r.json()["detail"]
-    r = manager.post("/api/receiving", json={"style": "VDBP-043", "row_pos": "15", "section": "FRONT", "level": "1",
-                                              "quantity": 5})
-    assert r.status_code == 200 and db.query(InventoryItem).one().location_id == spots["R15-GF-L1"]
 
 
 def test_enforced_edit_and_reactivate(manager, db, spots, enforced):
@@ -197,24 +191,10 @@ def test_enforced_edit_and_reactivate(manager, db, spots, enforced):
     assert manager.post(f"/api/items/{old.id}/reactivate").status_code == 409
 
 
-def test_enforced_inbound_approval_refuses_missing_spot(staff, db, spots, enforced):
-    admin = _logged_in(db, "inbadmin", "ADMIN")
-    r = staff.post("/api/inbound/shipments", json={"items": [
-        {"style": "VDBP-050", "row_pos": "4", "section": "1", "level": "1", "quantity": 8},
-        {"style": "VDBP-051", "row_pos": "7", "section": "40", "level": "1", "quantity": 8},
-    ]})
-    assert r.status_code == 200, r.text
-    r = admin.post(f"/api/inbound/shipments/{r.json()['id']}/approve", json={})
-    assert r.status_code == 409 and "VDBP-051" in r.json()["detail"]
-    assert db.query(InventoryItem).count() == 0
-
-
 def test_enforcement_never_touches_allbirds(manager, db, spots, enforced):
     r = manager.post("/api/items", json={"style": "TB1WJBK", "line": "2", "section": "1", "level": "4", "quantity": 20,
                                           "location": "set by the app"})
     assert r.status_code == 201 and db.get(InventoryItem, r.json()["id"]).location_id is None
-    r = manager.post("/api/receiving", json={"style": "TB1WJBK", "line": "2", "section": "1", "level": "4", "quantity": 5})
-    assert r.status_code == 200
     assert db.execute(text("SELECT count(*) FROM inventory_items WHERE location_id IS NOT NULL")).scalar() == 0
 
 

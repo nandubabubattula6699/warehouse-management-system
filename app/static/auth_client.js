@@ -54,12 +54,6 @@ async function initWarehouseAuth() {
       }
     });
 
-    // Auto-fill staff name on Inbound Receiving modal if present
-    const rcvStaff = document.getElementById("rcvStaffInput");
-    if (rcvStaff && data.user && data.user.full_name) {
-      rcvStaff.value = data.user.full_name;
-    }
-
     // Auto-fill staff name input on /manage if present
     const staffInput = document.getElementById("sheetStaffInput");
     if (staffInput && data.user && data.user.full_name) {
@@ -67,9 +61,6 @@ async function initWarehouseAuth() {
     }
 
     if (typeof renderFilteredRows === 'function') renderFilteredRows();
-    const rcvBtn = document.getElementById("headerAddReceivingBtn");
-    if (rcvBtn) rcvBtn.classList.remove("hidden");
-    if (typeof checkAdminInboundPendingCount === 'function') checkAdminInboundPendingCount();
     renderAuthHeaderControls(data);
     injectAccessControlModal();
   } catch (err) {

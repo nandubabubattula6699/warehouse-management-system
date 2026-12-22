@@ -272,6 +272,9 @@ class WarehouseUser(Base):
 
 class InboundShipment(Base):
     """
+    FEATURE REMOVED (Add Receiving / Inbound Queue, branch cleanup/header-receiving-photo-ai): no route or page
+    uses this any more. The table and its history are kept (no migration); the class stays so the models keep
+    matching the migrated schema (tests/test_migrations.py).
     Tracks inbound warehouse shipments (1 to 20 pallets, 8 to 40 boxes/pallet).
     Stores uploaded Packing List & Commercial Invoice document scans/photos,
     AI extracted line items, verified shelf locations, and Admin approval state.
@@ -308,6 +311,9 @@ class InboundShipment(Base):
 
 class InboundShipmentItem(Base):
     """
+    FEATURE REMOVED (Add Receiving / Inbound Queue, branch cleanup/header-receiving-photo-ai): no route or page
+    uses this any more. The table and its history are kept (no migration); the class stays so the models keep
+    matching the migrated schema (tests/test_migrations.py).
     Staged item line in an inbound shipment.
     Records style, color, size, quantity, box count, and physical warehouse shelf location
     entered by the Manager before committing to live inventory.

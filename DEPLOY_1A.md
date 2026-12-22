@@ -1,5 +1,9 @@
 # Deploying Phase 1a (emergency fixes)
 
+> **Later change:** the inbound AI reader (Gemini), Add Receiving / Inbound Queue, Photo AI Scan (`/scan`) and
+> vision-llm-service were removed in `cleanup/header-receiving-photo-ai` (see docs/CHANGELOG.md). The parts of this
+> checklist about them are history only; `GEMINI_*` and `VISION_SERVICE_URL` are no longer read.
+
 Branch: `phase-1a-emergency-fixes`. **Do not deploy straight to production.** Deploy to a Railway
 **staging** environment first, run the checklist in §5, then production.
 
