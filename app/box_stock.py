@@ -24,6 +24,10 @@ its rows, the boxes involved and the rows they come from) and refuses if anythin
 A source row that drops to 0 pcs by a move is hidden (DEACTIVATE movement, history kept), as Count does.
 "Confirm count": a count where nothing changes can still be applied when boxes were scanned; it writes a COUNTED
 event on every scanned box (no stock movement), so the spot has a "last counted" record.
+Floor Map (floor app F3, any floor worker): scan a spot, then WAITING boxes only (filled with Add box, not in stock).
+  Each line of each box goes into the spot's stock rows like a typed Map line (same style/color/size -> that row,
+  STOCK_IN; otherwise a new row, NEW_ENTRY); the box becomes IN_STOCK at the spot (event MAPPED) and its lines are
+  linked to those rows. Any other box state is refused with the reason. All boxes or nothing.
 """
 from collections import defaultdict
 
@@ -92,14 +96,15 @@ def _target_of(items, newrows, key, pack):
 # Box states Map / Count / Move refuse (only IN_STOCK and MISSING boxes are scanned into a stock change).
 NOT_SCANNABLE = {
     "BLANK": "This is a blank label: nothing is recorded in this box yet. Fill it first (Add box, floor app).",
-    "WAITING": "This box is waiting to be mapped (filled, not in stock yet). Mapping waiting boxes comes with the "
-               "floor app.",
+    "WAITING": "This box is waiting to be mapped (filled, not in stock yet). Map it first with the floor app "
+               "(Map), then it can be moved or counted.",
     "VOID": "This label was voided (spoiled or lost). Its number is never used. Put a new label on the box.",
 }
 
 
-def _scan_boxes(db, loc, raw_codes, for_update):
-    """Scanned box codes -> entries in scan order: {code, box, status HERE / ELSEWHERE / MISSING, from, errors}."""
+def _scan_boxes(db, loc, raw_codes, for_update, allow_waiting=False):
+    """Scanned box codes -> entries in scan order: {code, box, status HERE / ELSEWHERE / MISSING, from, errors}.
+    allow_waiting (Floor Map): a WAITING box gets status WAITING."""
     if len(raw_codes) > MAX_SCANNED_BOXES:
         raise HTTPException(status_code=400, detail=f"At most {MAX_SCANNED_BOXES} boxes at a time. Nothing was changed.")
     codes = [normalize_box_code(c or "") for c in raw_codes]
@@ -124,6 +129,8 @@ def _scan_boxes(db, loc, raw_codes, for_update):
         elif box.state in ("IN_STOCK", "MISSING"):
             e["status"] = "ELSEWHERE" if box.state == "IN_STOCK" else "MISSING"
             e["from"] = where.get(box.location_id)
+        elif box.state == "WAITING" and allow_waiting:
+            e["status"] = "WAITING"
         else:                    # BLANK / WAITING / VOID or anything new: never guessed into a stock change
             e["errors"].append(NOT_SCANNABLE.get(box.state, f"This box is {box.state}: it can't be used here."))
         seen.add(c)
@@ -145,7 +152,8 @@ def _ln_dict(ln) -> dict:
 
 def _route_box(e, lines, src_rows, here_ids, items, newrows, out):
     """Where each line of a scanned box goes. Fills e["moves"] (pieces taken from a row at another spot), e["adds"]
-    (pieces a MISSING box brings back) and e["targets"] (line -> row here). Errors go to e["errors"]."""
+    (pieces a MISSING box brings back, or a WAITING box brings into stock) and e["targets"] (line -> row here).
+    Errors go to e["errors"]."""
     e.update({"moves": [], "adds": [], "targets": [], "counted": []})
     for ln in lines:
         key = (ln.style, ln.color, ln.size)
@@ -162,7 +170,7 @@ def _route_box(e, lines, src_rows, here_ids, items, newrows, out):
                 e["errors"].append(f"{_name(key)}: {err}")
                 continue
         e["targets"].append((ln, target))
-        if e["status"] == "MISSING":
+        if e["status"] in ("MISSING", "WAITING"):
             e["adds"].append((target, ln.qty, key))
         elif active and row.id not in here_ids:
             e["moves"].append((row.id, target, ln.qty, key))
@@ -200,8 +208,11 @@ def _relink(e):
 
 # ================================================================================================= Map
 def _plan_map(db, loc: Location, raw_lines: list, raw_boxes: list, for_update: bool = False,
-              move_only: bool = False) -> dict:
-    """move_only (the Move screen): scanned boxes only; a box already here or MISSING is refused."""
+              move_only: bool = False, waiting_only: bool = False) -> dict:
+    """move_only (the Move screen): scanned boxes only; a box already here or MISSING is refused.
+    waiting_only (Floor Map): WAITING boxes only, no typed lines; any other box is refused with the reason."""
+    if waiting_only and raw_lines:
+        raise HTTPException(status_code=400, detail="Floor Map takes scanned boxes only. Nothing was changed.")
     _check_count(len(raw_lines))
     coords = location_coords(loc)
     items = rows_at(db, loc, for_update)
@@ -255,12 +266,14 @@ def _plan_map(db, loc: Location, raw_lines: list, raw_boxes: list, for_update: b
     if new_boxes > MAX_BOXES:
         problems.append(f"At most {MAX_BOXES} new boxes at a time ({new_boxes} asked).")
 
-    entries = _scan_boxes(db, loc, raw_boxes, for_update)
+    entries = _scan_boxes(db, loc, raw_boxes, for_update, allow_waiting=waiting_only)
     boxes = [e["box"] for e in entries if e["status"]]
     blines, src_rows = _box_lines_and_rows(db, boxes, for_update)
     out = defaultdict(int)
     for e in entries:
-        if move_only and e["status"] == "HERE":
+        if waiting_only and e["status"] and e["status"] != "WAITING":
+            e["errors"].append(FLOOR_MAP_REFUSED[e["status"]].format(where=e["from"] or loc.code))
+        elif move_only and e["status"] == "HERE":
             e["errors"].append("This box is already at this spot.")
         elif move_only and e["status"] == "MISSING":
             e["errors"].append(f"This box is MISSING (last recorded at {e['from']}). Scan it with Map or Count at "
@@ -272,7 +285,7 @@ def _plan_map(db, loc: Location, raw_lines: list, raw_boxes: list, for_update: b
             for target, qty, key in e.pop("counted"):
                 e["errors"].append(f"{_name(key)}: its stock row is no longer active, so the pieces cannot be moved. "
                                    f"Count {e['from'] or 'its old spot'} or this spot instead.")
-            e["action"] = "MOVE" if e["status"] == "ELSEWHERE" else "FOUND"
+            e["action"] = {"ELSEWHERE": "MOVE", "MISSING": "FOUND", "WAITING": "MAPPED"}[e["status"]]
     _check_sources(entries, src_rows, out)
 
     # ops, in apply order: moves out, then every add (typed lines first, as the person listed them)
@@ -282,14 +295,17 @@ def _plan_map(db, loc: Location, raw_lines: list, raw_boxes: list, for_update: b
                         "STOCK_IN" if x["item_id"] else "NEW_ENTRY", ""))
     box_ops = []
     for e in entries:
-        if e["errors"] or e["action"] not in ("MOVE", "FOUND"):
+        if e["errors"] or e["action"] not in ("MOVE", "FOUND", "MAPPED"):
             continue
         for src, target, qty, _ in e["moves"]:
             ops.append(("OUT", src, qty, e["code"]))
             ops.append(("ADD", target, qty, "MOVE_IN", f", box {e['code']} moved from {e['from']}"))
+        why = (f", box {e['code']} mapped (filled box, was waiting)" if e["action"] == "MAPPED"
+               else f", box {e['code']} found (was missing)")
         for target, qty, _ in e["adds"]:
-            ops.append(("ADD", target, qty, "STOCK_IN", f", box {e['code']} found (was missing)"))
-        box_ops.append({"box_id": e["box"].id, "event": "MOVED" if e["action"] == "MOVE" else "FOUND",
+            ops.append(("ADD", target, qty, "STOCK_IN", why))
+        box_ops.append({"box_id": e["box"].id, "event": {"MOVE": "MOVED", "FOUND": "FOUND",
+                                                         "MAPPED": "MAPPED"}[e["action"]],
                         "from": e["box"].location_id, "relink": _relink(e)})
 
     # what each target row ends with (preview "after")
@@ -341,6 +357,13 @@ def _plan_map(db, loc: Location, raw_lines: list, raw_boxes: list, for_update: b
     return plan
 
 
+FLOOR_MAP_REFUSED = {
+    "HERE": "This box is already in stock at this spot. Only boxes waiting to be mapped can be mapped.",
+    "ELSEWHERE": "This box is already in stock at {where}. To put it here, a supervisor uses Move.",
+    "MISSING": "This box is MISSING (last recorded at {where}). A supervisor finds it with Map or Count.",
+}
+
+
 def public(plan: dict) -> dict:
     return {k: v for k, v in plan.items() if not k.startswith("_")}
 
@@ -354,6 +377,20 @@ def plan_move(db, loc: Location, raw_boxes: list) -> dict:
     if not raw_boxes:
         raise HTTPException(status_code=400, detail="Scan at least one box. Nothing was changed.")
     return public(_plan_map(db, loc, [], raw_boxes, move_only=True))
+
+
+def plan_floor_map(db, loc: Location, raw_boxes: list) -> dict:
+    """Floor Map: WAITING boxes to this spot (changes nothing)."""
+    if not raw_boxes:
+        raise HTTPException(status_code=400, detail="Scan at least one box. Nothing was changed.")
+    return public(_plan_map(db, loc, [], raw_boxes, waiting_only=True))
+
+
+def apply_floor_map(db, code: str, raw_boxes: list, plan_hash: str, actor: str, user_id: int) -> dict:
+    """Caller commits. Exactly the previewed boxes, all or nothing."""
+    if not raw_boxes:
+        raise HTTPException(status_code=400, detail="Scan at least one box. Nothing was changed.")
+    return apply_map(db, code, [], raw_boxes, "", plan_hash, actor, user_id, kind="Floor map")
 
 
 def apply_move(db, code: str, raw_boxes: list, note: str, plan_hash: str, actor: str, user_id: int) -> dict:
@@ -623,7 +660,7 @@ class _Writer:
                 self.db.add(BoxLine(box_id=box.id, line_no=n, item_id=item_id, style=ln.style, color=ln.color,
                                     size=ln.size, qty=ln.qty, created_by=self.user_id))
         event = op["event"]
-        if event in ("MOVED", "FOUND"):
+        if event in ("MOVED", "FOUND", "MAPPED"):   # MAPPED: a WAITING box goes into stock here
             box.state, box.location_id = "IN_STOCK", self.loc.id
         elif event == "MISSING":
             box.state = "MISSING"
@@ -655,10 +692,11 @@ def _event_note(kind, loc, note, confirm=False):
 
 def apply_map(db, code: str, raw_lines: list, raw_boxes: list, note: str, plan_hash: str, actor: str,
               user_id: int, kind: str = "Map") -> dict:
-    """Caller commits. kind "Move" = the Move screen (boxes only, no MISSING / already-here boxes)."""
-    move_only = kind == "Move"
+    """Caller commits. kind "Move" = the Move screen (boxes only, no MISSING / already-here boxes); kind "Floor map" =
+    WAITING boxes only."""
+    move_only, waiting_only = kind == "Move", kind == "Floor map"
     loc, plan = _locked(db, code, plan_hash, lambda loc: _plan_map(db, loc, raw_lines, raw_boxes, for_update=True,
-                                                                    move_only=move_only))
+                                                                    move_only=move_only, waiting_only=waiting_only))
     if not plan["can_apply"]:
         raise HTTPException(status_code=409, detail="The preview has lines to fix. Nothing was changed.")
     note = (note or "").strip()
@@ -689,7 +727,8 @@ def apply_map(db, code: str, raw_lines: list, raw_boxes: list, note: str, plan_h
     db.flush()
     return {"code": loc.code, "lines": len(plan["lines"]), "pieces_added": plan["pieces_added"],
             "pieces_moved": plan["pieces_moved"], "boxes_moved": sum(1 for b in plan["boxes"] if b["action"] == "MOVE"),
-            "boxes_found": sum(1 for b in plan["boxes"] if b["action"] == "FOUND"), "new_boxes": made}
+            "boxes_found": sum(1 for b in plan["boxes"] if b["action"] == "FOUND"),
+            "boxes_mapped": sum(1 for b in plan["boxes"] if b["action"] == "MAPPED"), "new_boxes": made}
 
 
 def apply_count(db, code: str, counts: list, found: list, raw_boxes: list, note: str, plan_hash: str, actor: str,

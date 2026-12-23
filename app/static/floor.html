@@ -58,10 +58,10 @@
     </button>
 
     <nav class="grid grid-cols-2 gap-3" aria-label="Tasks">
-      <button id="addBoxBtn" type="button" data-soon="F3"
-              class="floor-task tap col-span-2 rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black">+ Add box</button>
-      <a id="mapBtn" href="/stock-scan?mode=map" data-supervisor="1"
-         class="floor-task tap rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black flex items-center justify-center">Map</a>
+      <button id="addBoxBtn" type="button"
+              class="floor-task tap col-span-2 rounded-2xl bg-orange-500 active:bg-orange-600 text-slate-950 text-lg font-black">+ Add box</button>
+      <button id="mapBtn" type="button"
+              class="floor-task tap rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black">Map</button>
       <button id="takeOutBtn" type="button" data-soon="F4"
               class="floor-task tap rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black">Take out</button>
       <a id="recountBtn" href="/stock-scan?mode=count" data-supervisor="1"
@@ -72,7 +72,29 @@
     <div id="taskNote" class="text-sm text-amber-300 text-center min-h-[1.25rem]"></div>
   </main>
 
+  <!-- F3: Add box (blank label -> filled box, waiting to be mapped). Built by floor_tasks.js. -->
+  <section id="addBoxScreen" class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-4 min-h-screen" style="display:none">
+    <div class="flex items-center justify-between">
+      <h1 class="text-2xl font-black">+ Add box</h1>
+      <button id="addBoxDone" type="button" class="tap px-5 rounded-2xl bg-slate-800 border border-slate-700 font-black">Done</button>
+    </div>
+    <div id="addBoxBody" class="flex flex-col gap-3"></div>
+  </section>
+
+  <!-- F3: Map (scan a spot, then the boxes waiting to be mapped). Built by floor_tasks.js. -->
+  <section id="mapScreen" class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-4 min-h-screen" style="display:none">
+    <div class="flex items-center justify-between">
+      <h1 class="text-2xl font-black">Map</h1>
+      <button id="mapDone" type="button" class="tap px-5 rounded-2xl bg-slate-800 border border-slate-700 font-black">Home</button>
+    </div>
+    <div id="mapBody" class="flex flex-col gap-3"></div>
+  </section>
+
+  <div id="floorToast" role="status" aria-live="polite" style="display:none"
+       class="fixed left-1/2 -translate-x-1/2 bottom-6 z-[60] max-w-[90vw] rounded-2xl bg-emerald-500 text-slate-950 font-black text-lg px-5 py-3 shadow-xl"></div>
+
   <script src="/static/scanner.js?v=4"></script>
-  <script src="/static/floor.js?v=1"></script>
+  <script src="/static/floor.js?v=2"></script>
+  <script src="/static/floor_tasks.js?v=2"></script>
 </body>
 </html>

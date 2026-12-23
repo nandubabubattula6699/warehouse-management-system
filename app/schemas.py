@@ -68,6 +68,8 @@ class WarehouseStats(BaseModel):
     total_records: int
     total_units: int
     total_locations: int
+    waiting_boxes: int = 0           # filled boxes waiting to be mapped (floor app); not stock yet
+    waiting_pieces: int = 0
 
 class SheetRowItem(BaseModel):
     action: str = "IN"  # IN (Add/Receive), OUT (Deduct/Ship), SET (Exact Qty), DELETE (Remove Location)

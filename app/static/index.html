@@ -239,6 +239,10 @@
                 <span class="text-[10px] font-semibold text-[#64748b] uppercase block leading-none">Total Stock</span>
                 <div id="currentStyleTotalQty" class="text-base font-bold text-[#173456] font-mono mt-0.5">-</div>
               </div>
+              <div class="bg-amber-50 border border-amber-300 rounded-lg px-3 py-1 text-right shadow-xs" title="Boxes filled on the floor (Add box) but not mapped to a spot yet. Not counted in stock until mapped.">
+                <span class="text-[10px] font-semibold text-amber-800 uppercase block leading-none">Waiting to be mapped</span>
+                <div id="waitingToMap" class="text-base font-bold text-amber-900 font-mono mt-0.5">-</div>
+              </div>
 
               <button onclick="triggerPrintPickSheet()" class="bg-[#0070ba] hover:bg-[#005a96] text-white font-bold px-4 py-2 rounded-lg text-xs flex items-center gap-2 shadow-sm transition">
                 <span class="text-base">🖨️</span>
@@ -594,7 +598,7 @@
 
   <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col space-y-2 pointer-events-none"></div>
 
-  <script src="/static/app.js?v=37.1"></script>
+  <script src="/static/app.js?v=37.2"></script>
   <script src="/static/auth_client.js?v=37.0"></script>
 </body>
 </html>

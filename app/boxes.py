@@ -9,7 +9,10 @@ This file (PR C) covers:
   - Lookup by box number (any logged-in user, read only).
   - Blank labels (floor app F1, migration 0011, ADMIN or MANAGER): create 1-1000 BLANK boxes (no spot, nothing in them,
     source PREPRINT) with a BLANK_CREATED event each, then print them like any box label. Spoiled or lost blank labels
-    are VOIDED with a reason (final). Filling a blank (WAITING) and mapping it come with the floor app (F3).
+    are VOIDED with a reason (final).
+  - Add box (floor app F3, any floor worker): scan 1 or many BLANK boxes, type what is in them (the same contents for
+    every box) -> each WAITING with identical lines and its own FILLED event (who / when / what), one transaction. No stock movement: a WAITING box has no spot and is not stock yet; its pieces
+    become stock (STOCK_IN) when it is mapped (app/box_stock.py, Floor Map).
 
 Rules: Part 2 storage spots only (no special spots, no deactivated spots), Allbirds styles refused, nothing deleted.
 The stock rows stay the true quantities. At a spot, the pieces in IN_STOCK boxes can never be more than the row has:
@@ -155,6 +158,15 @@ def check_flags(db: Session, box: Box, lines) -> list:
     return flags
 
 
+def _filled(db: Session, box: Box):
+    """(who, when) of the box's FILLED event (Add box), or (None, None)."""
+    ev = (db.query(BoxEvent).filter(BoxEvent.box_id == box.id, BoxEvent.event == "FILLED")
+          .order_by(BoxEvent.id.desc()).first())
+    if not ev:
+        return None, None
+    return _user_names(db, [ev.created_by]).get(ev.created_by), ev.created_at.isoformat() if ev.created_at else None
+
+
 def box_view(db: Session, box: Box, with_events: bool = True) -> dict:
     lines = current_lines(db, [box.id])[box.id]
     loc = db.get(Location, box.location_id) if box.location_id else None
@@ -163,6 +175,8 @@ def box_view(db: Session, box: Box, with_events: bool = True) -> dict:
          "lines": [_line_dict(ln) for ln in lines], "summary": contents_summary([_line_dict(ln) for ln in lines]),
          "created_at": box.created_at.isoformat() if box.created_at else None,
          "check": check_flags(db, box, lines), "printed": _printed(db, [box.id]).get(box.id, False)}
+    if box.source == "PREPRINT" and box.state != "BLANK":
+        d["filled_by"], d["filled_at"] = _filled(db, box)
     if with_events:
         evs = (db.query(BoxEvent).filter(BoxEvent.box_id == box.id)
                .order_by(BoxEvent.id.desc()).limit(EVENTS_SHOWN).all())
@@ -372,6 +386,120 @@ def boxes_for_print(db: Session, raw_codes: list, reason: str, user_id: int) -> 
         flags.append(again)
     db.flush()
     return views, flags
+
+
+# ------------------------------------------------------------------------------------------------- add box (fill)
+STATE_WORDS = {
+    "WAITING": "already filled (waiting to be mapped)",
+    "IN_STOCK": "already in stock",
+    "MISSING": "a box marked MISSING",
+    "EMPTY": "an empty box (final)",
+    "VOID": "a voided label (spoiled or lost)",
+}
+
+
+def _fill_lines(raw_lines) -> list:
+    """Typed lines of a box -> clean lines; HTTP 400 listing every problem (nothing is guessed)."""
+    raw_lines = list(raw_lines or [])
+    if not raw_lines:
+        raise HTTPException(status_code=400, detail="Add at least one line (style, color, size, pcs). Nothing was saved.")
+    if len(raw_lines) > MAX_BOX_LINES:
+        raise HTTPException(status_code=400, detail=f"At most {MAX_BOX_LINES} lines in one box. Nothing was saved.")
+    errors, lines, seen = [], [], set()
+    for n, raw in enumerate(raw_lines, start=1):
+        raw = raw if isinstance(raw, dict) else {}
+        style, color, size = (" ".join(str(raw.get(k) or "").split()).upper() for k in ("style", "color", "size"))
+        problems = [f"{label} is empty" for label, v in (("Style", style), ("Color", color), ("Size", size)) if not v]
+        if len(style) > 100 or len(color) > 100 or len(size) > 50:
+            problems.append("style, color or size is too long")
+        try:
+            qty = _int(raw.get("qty"), 1, MAX_QTY)
+            if qty is None:
+                raise ValueError
+        except (TypeError, ValueError):
+            qty = None
+            problems.append(f"pcs must be a whole number from 1 to {MAX_QTY}")
+        if style and classify_brand_and_part(style, row_pos="1")[1] == "ALLBIRDS":
+            problems.append(f"{style} is an Allbirds style (Part 1, Lines); Allbirds stock is not boxed here")
+        if not problems and (style, color, size) in seen:
+            problems.append(f"{style} {color} {size} is listed twice; put the pcs on one line")
+        seen.add((style, color, size))
+        if problems:
+            errors.append(f"Line {n}: " + "; ".join(problems) + ".")
+        else:
+            lines.append({"style": style, "color": color, "size": size, "qty": qty})
+    if errors:
+        raise HTTPException(status_code=400, detail=" ".join(errors) + " Nothing was saved.")
+    return lines
+
+
+MAX_FILL = 100               # blank boxes filled in one save
+
+
+def fill_blank_boxes(db: Session, raw_codes, raw_lines, user_id: int) -> dict:
+    """Caller commits. Add box: 1-MAX_FILL BLANK boxes -> each WAITING with the SAME lines and its own FILLED event. All
+    or nothing: if any label is bad (not a box number, twice, unknown, not BLANK) nothing is saved and the bad label is
+    named. The box rows are locked (in id order), so two workers can never fill the same label: the second one waits,
+    then sees WAITING and is refused. No stock movement (the boxes are not on a shelf yet)."""
+    lines = _fill_lines(raw_lines)
+    raw_codes = list(raw_codes or [])
+    if not raw_codes:
+        raise HTTPException(status_code=400, detail="Scan at least one blank box label. Nothing was saved.")
+    if len(raw_codes) > MAX_FILL:
+        raise HTTPException(status_code=400, detail=f"At most {MAX_FILL} boxes in one save. Nothing was saved.")
+    codes = [normalize_box_code(str(c or "")) for c in raw_codes]
+    bad = [c[:40] or "(empty)" for c in codes if not BOX_CODE_RE.match(c)]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Not an Alexander box label (LPN + 8 digits): {', '.join(bad[:10])}. "
+                                                    f"Nothing was saved.")
+    twice = sorted({c for c in codes if codes.count(c) > 1})
+    if twice:
+        raise HTTPException(status_code=400, detail=f"Scanned twice: {', '.join(twice[:10])}. Each box once. "
+                                                    f"Nothing was saved.")
+    boxes = {b.code: b for b in db.query(Box).filter(Box.code.in_(codes)).order_by(Box.id).with_for_update()}
+    unknown = [c for c in codes if c not in boxes]
+    if unknown:
+        raise HTTPException(status_code=404, detail=f"Not in the system: {', '.join(unknown[:10])}. Nothing was saved.")
+    refused = []
+    for c in codes:
+        b = boxes[c]
+        if b.state != "BLANK":
+            where = f" at {db.get(Location, b.location_id).code}" if b.location_id else ""
+            refused.append(f"{c} is not a blank label: it is {STATE_WORDS.get(b.state, b.state)}{where}.")
+    if refused:
+        raise HTTPException(status_code=409, detail=" ".join(refused[:10]) + " Nothing was saved.")
+    summary = contents_summary(lines)
+    what = (f"{summary['style']} {summary['color']} " + " ".join(summary["size_parts"]) if not summary["mixed"]
+            else "MIXED: " + ", ".join(summary["size_parts"]))
+    batch = f", 1 of {len(codes)} filled together" if len(codes) > 1 else ""
+    for c in codes:
+        b = boxes[c]
+        b.state, b.updated_at, b.updated_by = "WAITING", func.now(), user_id
+    db.flush()                       # lines can only be added to a WAITING box (DB guard)
+    for c in codes:
+        b = boxes[c]
+        for n, ln in enumerate(lines, start=1):
+            db.add(BoxLine(box_id=b.id, line_no=n, item_id=None, created_by=user_id, **ln))
+        db.add(BoxEvent(box_id=b.id, event="FILLED", created_by=user_id,
+                        note=f"Filled ({summary['total']} pcs{batch}): {what}"[:500]))
+    db.flush()
+    per_box = summary["total"]
+    return {"codes": codes, "count": len(codes), "pieces_per_box": per_box, "total": per_box * len(codes),
+            "lines": lines, "summary": summary,
+            "code": codes[0], "pieces": per_box}          # one box: same answer as before
+
+
+def fill_blank_box(db: Session, raw_code: str, raw_lines, user_id: int) -> dict:
+    """Caller commits. One box (see fill_blank_boxes)."""
+    return fill_blank_boxes(db, [raw_code], raw_lines, user_id)
+
+
+def waiting_totals(db: Session) -> dict:
+    """WAITING boxes (filled, not mapped): how many, and the pieces in them. Not stock yet."""
+    boxes = db.query(func.count(Box.id)).filter(Box.state == "WAITING").scalar() or 0
+    pcs = (db.query(func.coalesce(func.sum(BoxLine.qty), 0)).join(Box, Box.id == BoxLine.box_id)
+           .filter(Box.state == "WAITING", BoxLine.replaced_at.is_(None)).scalar() or 0)
+    return {"boxes": int(boxes), "pieces": int(pcs)}
 
 
 # ------------------------------------------------------------------------------------------------- blank labels

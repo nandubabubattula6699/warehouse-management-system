@@ -36,8 +36,11 @@ def test_home_has_search_scan_icon_scanner_and_five_tasks(staff):
     assert ">SCANNER<" in html
     labels = re.findall(r'class="floor-task[^"]*"[^>]*>([^<]+)<', html)
     assert labels == ["+ Add box", "Map", "Take out", "Recount", "Move"]
-    assert 'id="addBoxBtn" type="button" data-soon="F3"' in html and 'id="takeOutBtn" type="button" data-soon="F4"' in html
-    assert 'href="/stock-scan?mode=map"' in html and 'href="/stock-scan?mode=count"' in html and 'href="/move"' in html
+    # F3: Add box and Map are real flows for every floor worker; Take out comes in F4; Recount / Move: supervisors
+    assert 'id="takeOutBtn" type="button" data-soon="F4"' in html and html.count("data-soon=") == 1
+    assert '<button id="addBoxBtn" type="button"' in html and '<button id="mapBtn" type="button"' in html
+    assert 'href="/stock-scan?mode=map"' not in html
+    assert 'href="/stock-scan?mode=count"' in html and 'href="/move"' in html and html.count("data-supervisor=") == 2
     # Look: dark, orange accent, big touch targets, phone viewport
     assert "#111827" in html and "min-height: 52px" in html and "orange-500" in html
     assert 'name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"' in html
@@ -81,14 +84,21 @@ def test_every_page_loads_the_new_scanner_version():
 
 
 def test_floor_is_read_only():
+    """The scanner and search (floor.js) only read. The only writes are Add box and Map (floor_tasks.js), and only to
+    the floor endpoints."""
     src = (STATIC / "floor.js").read_text(encoding="utf-8")
     assert not re.search(r"method\s*:", src) and "innerHTML" not in src
     for api in ("/api/locations/lookup", "/api/boxes/lookup", "/api/styles/", "/api/auth/me"):
         assert api in src
+    tasks = (STATIC / "floor_tasks.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in tasks
+    posts = set(re.findall(r'api\("(/api/[^"?]+)", \{', tasks))
+    assert posts == {"/api/floor/add-box", "/api/floor/map/preview", "/api/floor/map/apply"}, posts
+    assert set(re.findall(r"api\(`(/api/[^?`]+)", tasks)) == {"/api/boxes/lookup", "/api/floor/spot"}
 
 
 @needs_node
-@pytest.mark.parametrize("name", ["floor", "loc_box"])
+@pytest.mark.parametrize("name", ["floor", "floor_tasks", "loc_box"])
 def test_floor_helpers_js(name):
     r = subprocess.run(["node", "--test", f"tests/js/{name}.test.js"], cwd=ROOT, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
