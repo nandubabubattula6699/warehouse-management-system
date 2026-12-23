@@ -174,12 +174,16 @@ def get_stats(db: Session = Depends(get_db)):
     total_records = db.query(func.count(InventoryItem.id)).filter(ACTIVE_ITEM).scalar() or 0
     total_units = db.query(func.sum(InventoryItem.quantity)).filter(ACTIVE_ITEM).scalar() or 0
     total_locations = db.query(func.count(distinct(InventoryItem.location))).filter(ACTIVE_ITEM).scalar() or 0
+    from app.boxes import waiting_totals
+    waiting = waiting_totals(db)          # filled boxes not mapped yet: NOT in total_units (not stock yet)
 
     return WarehouseStats(
         total_styles=total_styles,
         total_records=total_records,
         total_units=int(total_units),
-        total_locations=total_locations
+        total_locations=total_locations,
+        waiting_boxes=waiting["boxes"],
+        waiting_pieces=waiting["pieces"],
     )
 
 @app.get("/api/styles", dependencies=LOGIN_REQUIRED)

@@ -1,5 +1,26 @@
 # Changelog
 
+## Floor app F3: + Add box and Map (branch `feature/floor-add-map`, not deployed)
+
+No migration (0011 already allows BLANK -> WAITING -> IN_STOCK), no new environment variable.
+- Floor workers (STAFF, and ADMIN / MANAGER) may use these two flows; Recount and Move stay supervisor only. Every
+  change is recorded with the logged-in user and the time. New endpoints in `app/floor_api.py`: `POST
+  /api/floor/add-box`, `GET /api/floor/spot`, `POST /api/floor/map/preview`, `POST /api/floor/map/apply`.
+- + Add box: scan a blank box label (anything else: "Not an Alexander box label", camera stays open), type style /
+  color / size / pcs ("+ Another style" for mixed boxes, "Same as last box"), Save -> the box is WAITING with its
+  lines and a FILLED event (who / when / what). No stock movement yet (decision B). The camera opens again for the next
+  box. Refused, nothing saved: empty style / color / size, pcs not a whole number above 0, an Allbirds style, an item
+  listed twice, a box that is not BLANK (its state in plain words). The box row is locked while saving, so two workers
+  can never fill the same label (the second is refused).
+- Map: scan a spot (must be an active storage spot; shows "Empty" or "Has X pcs / N boxes"), scan WAITING boxes
+  (handheld; list with ×, running total; any other box refused with the reason; no duplicates), "Map N boxes" ->
+  "Add N boxes (X pcs) to SPOT?" -> Yes. Each line goes into the spot's stock rows like a typed Map line (same
+  style / color / size -> that row, STOCK_IN; else one new row, NEW_ENTRY); boxes IN_STOCK at the spot, lines linked
+  to the rows (old lines kept as replaced), MAPPED events. One transaction, all or nothing; a stale preview is refused.
+- Dashboard: "Waiting to be mapped: N pcs in M boxes" next to Total Stock (`/api/stats` `waiting_boxes`,
+  `waiting_pieces`; not counted in stock). Scanner card of a WAITING box: "Filled by NAME on DATE".
+- The office Map / Count / Move still refuse WAITING boxes ("Map it first with the floor app").
+
 ## Floor app F2: /floor home, universal scanner, search (branch `feature/floor-app`, not deployed)
 
 No migration, no database change, no new environment variable. Read only: the floor app only makes GET requests to

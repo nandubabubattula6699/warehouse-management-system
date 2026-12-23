@@ -1,4 +1,5 @@
 // Floor app (/floor), F2: HOME + universal SCANNER + Search. READ ONLY: only GET requests to existing APIs.
+// F3 "+ Add box" and "Map" are in floor_tasks.js.
 // Plan: docs/plans/floor-app.md. Uses scanner.js (loaded first): normalizeScanText, LOCATION_PATTERN, BOX_PATTERN.
 // Every value from the server or a scan is shown with textContent only.
 
@@ -69,6 +70,13 @@ function isFastEntry(times, maxAvgMs = 35) {
   return (times[times.length - 1] - times[0]) / (times.length - 1) <= maxAvgMs;
 }
 
+// "Filled by Ana on 12/23/2026, 9:14 AM" (Add box). at = ISO time from the server.
+function filledText(by, at) {
+  let when = "";
+  if (at) { const d = new Date(at); when = isNaN(d) ? String(at) : d.toLocaleString([], { dateStyle: "short", timeStyle: "short" }); }
+  return "Filled" + (by ? ` by ${by}` : "") + (when ? ` on ${when}` : "");
+}
+
 // Links for the action buttons (existing screens, opened with the spot / box filled in).
 const actionLinks = {
   mapHere: code => `/stock-scan?mode=map&code=${encodeURIComponent(code)}`,
@@ -77,7 +85,7 @@ const actionLinks = {
 };
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { classifyScan, boxStateText, styleSummary, spotSummary, isFastEntry, actionLinks };
+  module.exports = { classifyScan, boxStateText, styleSummary, spotSummary, isFastEntry, actionLinks, filledText };
 }
 
 // ---------------------------------------------------------------- browser part
@@ -186,6 +194,7 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
       head.appendChild(el("span", "px-2 py-1 rounded-lg text-xs font-black uppercase " + toneCls[st.tone], st.label));
       box.appendChild(head);
       if (st.text) box.appendChild(el("div", "text-sm text-slate-300", st.text));
+      if (d.filled_by || d.filled_at) box.appendChild(el("div", "text-sm text-slate-300", filledText(d.filled_by, d.filled_at)));
       if (d.lines && d.lines.length) {
         box.appendChild(el("div", "text-lg font-bold", `${d.summary.total} pcs`));
         const ul = el("ul", "text-sm font-mono space-y-1");
@@ -321,7 +330,7 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
       if (supervisor) return;
       a.classList.add("opacity-40");
       a.setAttribute("aria-disabled", "true");
-      a.addEventListener("click", ev => { ev.preventDefault(); $("taskNote").textContent = "Map, Recount and Move are for supervisors for now."; });
+      a.addEventListener("click", ev => { ev.preventDefault(); $("taskNote").textContent = "Recount and Move are for supervisors for now."; });
     });
   }
 

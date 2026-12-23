@@ -287,6 +287,8 @@ async function loadStats() {
     if (recEl) recEl.textContent = stats.total_records.toLocaleString();
     const locEl = document.getElementById("statTotalLocations");
     if (locEl) locEl.textContent = stats.total_locations.toLocaleString();
+    const waitEl = document.getElementById("waitingToMap");   // filled boxes not mapped yet (not in stock)
+    if (waitEl) waitEl.textContent = `${(stats.waiting_pieces || 0).toLocaleString()} pcs in ${(stats.waiting_boxes || 0).toLocaleString()} boxes`;
   } catch (err) {
     console.error("Stats load error:", err);
   }
