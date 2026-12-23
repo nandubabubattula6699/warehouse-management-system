@@ -1,6 +1,7 @@
 from datetime import datetime
 from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Column, Integer, String, DateTime, ForeignKey, Identity,
                         Index, Text, UniqueConstraint, func, text, true)
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from .database import Base
 from .inventory_slots import ACTIVE_SLOT_EXPRESSIONS, ACTIVE_SLOT_INDEX, ACTIVE_SLOT_WHERE
@@ -154,6 +155,38 @@ class BoxEvent(Base):
         Index("ix_box_events_created_by", "created_by"),
         Index("ix_box_events_from_location_id", "from_location_id"),
         Index("ix_box_events_to_location_id", "to_location_id"),
+    )
+
+
+class ReviewFlag(Base):
+    """Migration 0012: something a manager or admin should look at (shown on the office Dashboard until "Reviewed").
+    kind RECOUNT: a floor Recount whose line differences add up to more than 10 pcs (applied at once, flagged after).
+    kind TAKE_OUT: a floor Take out of more than 10 pcs for Damaged / Return to vendor / Correction (never blocked).
+    DB guard: never deleted; only reviewed_at / reviewed_by / review_note can be set, once."""
+    __tablename__ = "review_flags"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    kind = Column(String(20), nullable=False)
+    location_id = Column(BigInteger, ForeignKey("locations.id", ondelete="RESTRICT"), nullable=False)
+    expected_pcs = Column(Integer, nullable=False)
+    counted_pcs = Column(Integer, nullable=False)
+    lines = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_by = _user_fk(nullable=False)
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)
+    reviewed_by = _user_fk(nullable=True)
+    review_note = Column(Text, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('RECOUNT', 'TAKE_OUT')", name="ck_review_flags_kind"),
+        CheckConstraint("expected_pcs >= 0 AND counted_pcs >= 0", name="ck_review_flags_pcs"),
+        CheckConstraint("jsonb_typeof(lines) = 'array'", name="ck_review_flags_lines"),
+        CheckConstraint("(reviewed_at IS NULL) = (reviewed_by IS NULL)", name="ck_review_flags_reviewed"),
+        CheckConstraint("reviewed_at IS NOT NULL OR review_note IS NULL", name="ck_review_flags_note"),
+        Index("ix_review_flags_open", "created_at", postgresql_where=text("reviewed_at IS NULL")),
+        Index("ix_review_flags_location_id", "location_id"),
+        Index("ix_review_flags_created_by", "created_by"),
+        Index("ix_review_flags_reviewed_by", "reviewed_by"),
     )
 
 

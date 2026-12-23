@@ -21,7 +21,7 @@
   </style>
 </head>
 <body class="text-slate-100 min-h-screen font-sans antialiased">
-  <main id="home" class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-5 min-h-screen">
+  <main id="home" data-screen class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-5 min-h-screen">
     <div class="flex items-center justify-between text-xs text-slate-400">
       <span class="font-black tracking-widest text-orange-400 uppercase">Alexander Floor</span>
       <span id="userName"></span>
@@ -62,18 +62,18 @@
               class="floor-task tap col-span-2 rounded-2xl bg-orange-500 active:bg-orange-600 text-slate-950 text-lg font-black">+ Add box</button>
       <button id="mapBtn" type="button"
               class="floor-task tap rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black">Map</button>
-      <button id="takeOutBtn" type="button" data-soon="F4"
+      <button id="takeOutBtn" type="button"
               class="floor-task tap rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black">Take out</button>
-      <a id="recountBtn" href="/stock-scan?mode=count" data-supervisor="1"
-         class="floor-task tap rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black flex items-center justify-center">Recount</a>
-      <a id="moveBtn" href="/move" data-supervisor="1"
-         class="floor-task tap rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black flex items-center justify-center">Move</a>
+      <button id="recountBtn" type="button"
+              class="floor-task tap rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black">Recount</button>
+      <button id="moveBtn" type="button"
+              class="floor-task tap rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black">Move</button>
     </nav>
     <div id="taskNote" class="text-sm text-amber-300 text-center min-h-[1.25rem]"></div>
   </main>
 
   <!-- F3: Add box (blank label -> filled box, waiting to be mapped). Built by floor_tasks.js. -->
-  <section id="addBoxScreen" class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-4 min-h-screen" style="display:none">
+  <section id="addBoxScreen" data-screen class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-4 min-h-screen" style="display:none">
     <div class="flex items-center justify-between">
       <h1 class="text-2xl font-black">+ Add box</h1>
       <button id="addBoxDone" type="button" class="tap px-5 rounded-2xl bg-slate-800 border border-slate-700 font-black">Done</button>
@@ -82,7 +82,7 @@
   </section>
 
   <!-- F3: Map (scan a spot, then the boxes waiting to be mapped). Built by floor_tasks.js. -->
-  <section id="mapScreen" class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-4 min-h-screen" style="display:none">
+  <section id="mapScreen" data-screen class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-4 min-h-screen" style="display:none">
     <div class="flex items-center justify-between">
       <h1 class="text-2xl font-black">Map</h1>
       <button id="mapDone" type="button" class="tap px-5 rounded-2xl bg-slate-800 border border-slate-700 font-black">Home</button>
@@ -90,11 +90,35 @@
     <div id="mapBody" class="flex flex-col gap-3"></div>
   </section>
 
+  <!-- F4: Take out, Recount (blind), Move. Built by floor_more.js. -->
+  <section id="takeOutScreen" data-screen class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-4 min-h-screen" style="display:none">
+    <div class="flex items-center justify-between">
+      <h1 class="text-2xl font-black">Take out</h1>
+      <button id="takeOutDone" type="button" class="tap px-5 rounded-2xl bg-slate-800 border border-slate-700 font-black">Home</button>
+    </div>
+    <div id="takeOutBody" class="flex flex-col gap-3"></div>
+  </section>
+  <section id="recountScreen" data-screen class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-4 min-h-screen" style="display:none">
+    <div class="flex items-center justify-between">
+      <h1 class="text-2xl font-black">Recount</h1>
+      <button id="recountDone" type="button" class="tap px-5 rounded-2xl bg-slate-800 border border-slate-700 font-black">Home</button>
+    </div>
+    <div id="recountBody" class="flex flex-col gap-3"></div>
+  </section>
+  <section id="moveScreen" data-screen class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-4 min-h-screen" style="display:none">
+    <div class="flex items-center justify-between">
+      <h1 class="text-2xl font-black">Move</h1>
+      <button id="moveDone" type="button" class="tap px-5 rounded-2xl bg-slate-800 border border-slate-700 font-black">Home</button>
+    </div>
+    <div id="moveBody" class="flex flex-col gap-3"></div>
+  </section>
+
   <div id="floorToast" role="status" aria-live="polite" style="display:none"
        class="fixed left-1/2 -translate-x-1/2 bottom-6 z-[60] max-w-[90vw] rounded-2xl bg-emerald-500 text-slate-950 font-black text-lg px-5 py-3 shadow-xl"></div>
 
   <script src="/static/scanner.js?v=4"></script>
-  <script src="/static/floor.js?v=2"></script>
-  <script src="/static/floor_tasks.js?v=2"></script>
+  <script src="/static/floor.js?v=3"></script>
+  <script src="/static/floor_tasks.js?v=3"></script>
+  <script src="/static/floor_more.js?v=1"></script>
 </body>
 </html>

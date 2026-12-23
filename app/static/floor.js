@@ -77,21 +77,16 @@ function filledText(by, at) {
   return "Filled" + (by ? ` by ${by}` : "") + (when ? ` on ${when}` : "");
 }
 
-// Links for the action buttons (existing screens, opened with the spot / box filled in).
-const actionLinks = {
-  mapHere: code => `/stock-scan?mode=map&code=${encodeURIComponent(code)}`,
-  recount: code => `/stock-scan?mode=count&code=${encodeURIComponent(code)}`,
-  move: code => `/move?box=${encodeURIComponent(code)}`,
-};
+// The scan card buttons open the floor flows (floor_tasks.js, floor_more.js) with the spot / box filled in.
+const actionTasks = { mapHere: "startMap", recount: "startRecount", move: "startMove", takeOut: "startTakeOut" };
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { classifyScan, boxStateText, styleSummary, spotSummary, isFastEntry, actionLinks, filledText };
+  module.exports = { classifyScan, boxStateText, styleSummary, spotSummary, isFastEntry, actionTasks, filledText };
 }
 
 // ---------------------------------------------------------------- browser part
 if (typeof document !== "undefined" && document.getElementById("home")) {
   const $ = id => document.getElementById(id);
-  let supervisor = false;
 
   function el(tag, cls, txt) {
     const e = document.createElement(tag);
@@ -144,15 +139,16 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
   // ------------------------------------------------ cards
   const toneCls = { ok: "bg-emerald-500 text-slate-950", warn: "bg-amber-400 text-slate-950", bad: "bg-red-600 text-white" };
 
-  function actionButton(label, href, enabled) {
-    if (!enabled) {
-      const b = el("span", "tap flex-1 rounded-xl bg-slate-800 text-slate-500 font-black flex flex-col items-center justify-center text-base", label);
-      b.appendChild(el("span", "text-[10px] font-semibold", "Supervisor only for now"));
-      return b;
-    }
-    const a = el("a", "tap flex-1 rounded-xl bg-orange-500 active:bg-orange-600 text-slate-950 font-black flex items-center justify-center text-lg", label);
-    a.href = href;
-    return a;
+  function actionButton(label, task, code, enabled) {
+    const b = el("button", "tap flex-1 rounded-xl font-black flex items-center justify-center text-lg " +
+      (enabled ? "bg-orange-500 active:bg-orange-600 text-slate-950" : "bg-slate-800 text-slate-500"), label);
+    b.type = "button";
+    if (!enabled) { b.disabled = true; return b; }
+    b.addEventListener("click", () => {
+      const start = window.FloorTasks && window.FloorTasks[actionTasks[task]];
+      if (start) start(code);
+    });
+    return b;
   }
 
   function card(result) {
@@ -182,8 +178,8 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
         box.appendChild(ul);
       }
       const row = el("div", "flex gap-2");
-      row.append(actionButton("Map here", actionLinks.mapHere(d.code), supervisor && d.active),
-                 actionButton("Recount", actionLinks.recount(d.code), supervisor && d.active));
+      row.append(actionButton("Map here", "mapHere", d.code, d.active),
+                 actionButton("Recount", "recount", d.code, d.active));
       box.appendChild(row);
     } else if (result.kind === "box") {
       const d = result.data;
@@ -202,7 +198,11 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
         box.appendChild(ul);
       }
       (d.check || []).forEach(t => box.appendChild(el("div", "text-sm text-amber-300", "Check: " + t)));
-      if (d.state === "IN_STOCK") box.appendChild(actionButton("Move", actionLinks.move(d.code), supervisor));
+      if (d.state === "IN_STOCK") {
+        const row = el("div", "flex gap-2");
+        row.append(actionButton("Move", "move", d.code, true), actionButton("Take out", "takeOut", d.code, true));
+        box.appendChild(row);
+      }
     } else if (result.kind === "style") {
       const d = result.data;
       box.appendChild(el("div", "text-xs font-bold uppercase tracking-wider text-orange-400", "Style"));
@@ -315,34 +315,10 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
     onResult: value => { $("searchInput").value = value; showResult(value, true); },
   }));
 
-  // ------------------------------------------------ tasks
-  document.querySelectorAll(".floor-task").forEach(b => {
-    if (b.dataset.soon) {
-      b.classList.add("opacity-40");
-      b.setAttribute("aria-disabled", "true");
-      b.appendChild(el("span", "block text-[11px] font-semibold text-slate-300", "Coming next"));
-      b.addEventListener("click", () => { $("taskNote").textContent = `${b.textContent.replace("Coming next", "").trim()} comes in the next update.`; });
-    }
-  });
-
-  function applyRole() {
-    document.querySelectorAll(".floor-task[data-supervisor]").forEach(a => {
-      if (supervisor) return;
-      a.classList.add("opacity-40");
-      a.setAttribute("aria-disabled", "true");
-      a.addEventListener("click", ev => { ev.preventDefault(); $("taskNote").textContent = "Recount and Move are for supervisors for now."; });
-    });
-  }
-
   (async () => {
     try {
       const r = await getJson("/api/auth/me");
-      if (r.status === 200) {
-        const u = r.data.user;
-        supervisor = u.role === "ADMIN" || u.role === "MANAGER";
-        $("userName").textContent = u.full_name || u.username;
-      }
-    } catch (e) { /* stays read only */ }
-    applyRole();
+      if (r.status === 200) $("userName").textContent = r.data.user.full_name || r.data.user.username;
+    } catch (e) { /* name only */ }
   })();
 }

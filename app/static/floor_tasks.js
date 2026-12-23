@@ -185,7 +185,7 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
 
   // ------------------------------------------------ screens
   function showScreen(id) {
-    ["home", "addBoxScreen", "mapScreen"].forEach(s => { $(s).style.display = s === id ? "" : "none"; });
+    document.querySelectorAll("[data-screen]").forEach(s => { s.style.display = s.id === id ? "" : "none"; });
     window.scrollTo(0, 0);
   }
 
@@ -421,12 +421,12 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
   // ================================================= MAP
   const map = { spot: null, boxes: [] };
 
-  function startMap() {
+  function startMap(spotCode) {
     showScreen("mapScreen");
     map.spot = null;
     map.boxes = [];
     renderMapIdle("Scan the spot (shelf) label.");
-    scanSpot();
+    if (typeof spotCode === "string" && spotCode) { window.Scanner.close(); checkSpot(spotCode); } else scanSpot();
   }
 
   function scanSpot() {
@@ -571,7 +571,11 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
 
   // ------------------------------------------------ wiring
   $("addBoxBtn").addEventListener("click", startAddBox);
-  $("mapBtn").addEventListener("click", startMap);
+  $("mapBtn").addEventListener("click", () => startMap());
+
+  // Shared with floor_more.js (Take out, Recount, Move) and floor.js (the scan card buttons).
+  window.FloorKit = { $, el, button, api, detail, toast, messageBox, showScreen, goHome, BIG, PLAIN };
+  window.FloorTasks = Object.assign(window.FloorTasks || {}, { startAddBox, startMap });
   $("addBoxDone").addEventListener("click", goHome);
   $("mapDone").addEventListener("click", goHome);
 }

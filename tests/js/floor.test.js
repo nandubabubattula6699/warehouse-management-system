@@ -62,10 +62,8 @@ test("Bluetooth (keyboard-wedge) scanners type fast; people don't", () => {
   assert.strictEqual(fl.isFastEntry([]), false);
 });
 
-test("actions open the existing screens with the spot or box filled in", () => {
-  assert.strictEqual(fl.actionLinks.mapHere("R91-S1-L1"), "/stock-scan?mode=map&code=R91-S1-L1");
-  assert.strictEqual(fl.actionLinks.recount("R91-S1-L1"), "/stock-scan?mode=count&code=R91-S1-L1");
-  assert.strictEqual(fl.actionLinks.move("LPN10000001"), "/move?box=LPN10000001");
+test("scan card buttons open the floor flows (F3 / F4), not the office screens", () => {
+  assert.deepStrictEqual(fl.actionTasks, { mapHere: "startMap", recount: "startRecount", move: "startMove", takeOut: "startTakeOut" });
 });
 
 test("F2 is read only: the page only makes GET requests", () => {

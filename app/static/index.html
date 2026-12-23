@@ -221,6 +221,15 @@
           </button>
         </div>
 
+        <!-- Floor app F4: review flags (big recount differences, big take outs). Filled by review_flags.js. -->
+        <div id="reviewFlagsPanel" class="bg-amber-50 border border-amber-300 rounded-xl overflow-hidden shadow-sm shrink-0" style="display:none">
+          <div class="px-3.5 py-2 flex items-center justify-between gap-3 border-b border-amber-200">
+            <h2 class="text-sm font-bold text-amber-900">⚠ Needs review <span id="reviewFlagsCount" class="font-mono"></span></h2>
+            <span class="text-[11px] text-amber-800">Recounts and take outs over 10 pcs from the floor app. Already applied; check them.</span>
+          </div>
+          <ul id="reviewFlagsList" class="divide-y divide-amber-200 max-h-72 overflow-y-auto"></ul>
+        </div>
+
         <!-- NetSuite Summary & Print Action Portlet -->
         <div class="bg-white border border-[#c4d3e2] rounded-xl overflow-hidden shadow-sm shrink-0">
           <div class="bg-[#eaeff5] border-b border-[#cbd8e5] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
@@ -599,6 +608,7 @@
   <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col space-y-2 pointer-events-none"></div>
 
   <script src="/static/app.js?v=37.2"></script>
+  <script src="/static/review_flags.js?v=1"></script>
   <script src="/static/auth_client.js?v=37.0"></script>
 </body>
 </html>

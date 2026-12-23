@@ -1,7 +1,8 @@
 """Floor app (/floor): the mobile app for warehouse line workers. Plan: docs/plans/floor-app.md.
 
 F2: the page and its web app manifest; the scanner and search are READ ONLY (existing read-only APIs).
-F3: Add box and Map, for floor workers (ADMIN, MANAGER and STAFF; the normal login for now, worker sign-in in F5).
+F3: Add box and Map; F4: Take out, Recount, Move. For floor workers (ADMIN, MANAGER and STAFF; the normal login for
+now, worker sign-in in F5). Logic: app/boxes.py, app/box_stock.py, app/floor_stock.py.
 Every change is recorded with the logged-in user's name and the time (box events, stock movements).
 
   GET  /floor                        the floor app (not logged in -> /login?next=/floor)
@@ -12,6 +13,15 @@ Every change is recorded with the logged-in user's name and the time (box events
   POST /api/floor/map/preview        WAITING boxes -> a spot: what would happen (changes nothing)
   POST /api/floor/map/apply          exactly the previewed boxes: STOCK_IN into the spot's rows, boxes IN_STOCK there,
                                      MAPPED events. All or nothing.
+  POST /api/floor/take-out/preview   boxes (whole or some pcs) + reason (+ order #): what would happen
+  POST /api/floor/take-out/apply     STOCK_OUT from the spot rows, boxes EMPTY / lines reduced, events; review flag
+  GET  /api/floor/recount/spot       Recount step 1: the spot and its rows, BLIND (no quantities)
+  POST /api/floor/recount/preview    only what to fix (still blind)
+  POST /api/floor/recount/apply      the worker's count applies; unscanned boxes MISSING; review flag if > 10 pcs
+  POST /api/floor/move/preview       boxes -> a new spot (same rules as /move)
+  POST /api/floor/move/apply         MOVE_OUT / MOVE_IN, box location, MOVED events
+  GET  /api/review-flags             open review flags (office Dashboard; any logged-in user, read only)
+  POST /api/review-flags/{id}/reviewed   mark one reviewed (ADMIN or MANAGER), once
 """
 import os
 from typing import Any, List, Optional
@@ -22,9 +32,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth import get_optional_user, require_user
+from app.auth import get_optional_user, require_supervisor, require_user
 from app.database import get_db
 from app.models import WarehouseUser
+from app.schemas import StockScanCounted, StockScanLine
 
 router = APIRouter()
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
@@ -130,9 +141,11 @@ def floor_spot(code: str = Query(..., max_length=200), db: Session = Depends(get
     items = rows_at(db, loc)
     boxes = boxes_at(db, loc)
     pieces = sum(i.quantity for i in items)
-    return {"code": loc.code, "description": describe(loc), "pieces": pieces,
-            "boxes": sum(1 for b in boxes if b["state"] == "IN_STOCK"),
-            "missing": sum(1 for b in boxes if b["state"] == "MISSING"), "empty": not items and not boxes}
+    in_stock = [b for b in boxes if b["state"] == "IN_STOCK"]
+    return {"code": loc.code, "description": describe(loc), "pieces": pieces, "boxes": len(in_stock),
+            "missing": sum(1 for b in boxes if b["state"] == "MISSING"), "empty": not items and not boxes,
+            "box_list": [{"code": b["code"], "pieces": b["summary"]["total"], "summary": b["summary"]}
+                         for b in in_stock]}
 
 
 @router.post("/api/floor/map/preview", dependencies=[Depends(require_floor_worker)])
@@ -150,3 +163,124 @@ def floor_map_apply(payload: FloorMapPayload, db: Session = Depends(get_db),
         raise HTTPException(status_code=400, detail="Preview first. Nothing was changed.")
     return {"status": "ok", **_commit(db, lambda: apply_floor_map(db, payload.code, payload.boxes, payload.plan_hash,
                                                                    _actor(user), user.id), "map")}
+
+
+# ------------------------------------------------------------------------------------------------- F4: Take out
+class TakeOutLine(BaseModel):
+    line_no: Any = None
+    qty: Any = None
+
+
+class TakeOutItem(BaseModel):
+    code: str = Field(..., max_length=200)
+    lines: Optional[List[TakeOutLine]] = Field(None, max_length=50)   # None = the whole box; else "some pcs"
+
+
+class TakeOutPayload(BaseModel):
+    items: List[TakeOutItem] = Field(default_factory=list, max_length=200)
+    reason: Optional[str] = Field(None, max_length=20)     # PICKED / DAMAGED / RTV / CORRECTION
+    order: Optional[str] = Field(None, max_length=200)
+    plan_hash: Optional[str] = None
+
+
+def _items(payload: TakeOutPayload) -> list:
+    return [{"code": i.code, "lines": None if i.lines is None else [ln.model_dump() for ln in i.lines]}
+            for i in payload.items]
+
+
+@router.post("/api/floor/take-out/preview", dependencies=[Depends(require_floor_worker)])
+def floor_take_out_preview(payload: TakeOutPayload, db: Session = Depends(get_db)):
+    from app.floor_stock import plan_take_out
+    return plan_take_out(db, _items(payload), payload.reason, payload.order)
+
+
+@router.post("/api/floor/take-out/apply")
+def floor_take_out_apply(payload: TakeOutPayload, db: Session = Depends(get_db),
+                         user: WarehouseUser = Depends(require_floor_worker)):
+    from app.floor_stock import apply_take_out
+    if not payload.plan_hash:
+        raise HTTPException(status_code=400, detail="Check first. Nothing was changed.")
+    return {"status": "ok", **_commit(db, lambda: apply_take_out(db, _items(payload), payload.reason, payload.order,
+                                                                  payload.plan_hash, _actor(user), user.id),
+                                      "take out")}
+
+
+# ------------------------------------------------------------------------------------------------- F4: Recount
+class RecountPayload(BaseModel):
+    """Loose pieces for every row at the spot (blind), items found that are not on the list, every box scanned."""
+    code: str = Field(..., max_length=200)
+    counts: List[StockScanCounted] = []
+    found: List[StockScanLine] = []
+    boxes: List[str] = Field(default_factory=list, max_length=200)
+    plan_hash: Optional[str] = None
+
+
+@router.get("/api/floor/recount/spot", dependencies=[Depends(require_floor_worker)])
+def floor_recount_spot(code: str = Query(..., max_length=200), db: Session = Depends(get_db)):
+    """READ ONLY and BLIND: the rows to count, no quantities, no box list (the worker scans every box there)."""
+    from app.stock_scan import location_view
+    return location_view(db, code, blind=True)
+
+
+def _recount_args(payload: RecountPayload):
+    return [x.model_dump() for x in payload.counts], [x.model_dump() for x in payload.found], payload.boxes
+
+
+@router.post("/api/floor/recount/preview", dependencies=[Depends(require_floor_worker)])
+def floor_recount_preview(payload: RecountPayload, db: Session = Depends(get_db)):
+    from app.box_stock import plan_count
+    from app.floor_stock import blind_preview
+    from app.stock_scan import find_location
+    return blind_preview(plan_count(db, find_location(db, payload.code), *_recount_args(payload)))
+
+
+@router.post("/api/floor/recount/apply")
+def floor_recount_apply(payload: RecountPayload, db: Session = Depends(get_db),
+                        user: WarehouseUser = Depends(require_floor_worker)):
+    """The worker's count applies whatever the difference (no manager limit on the floor); a RECOUNT review flag is
+    recorded when the line differences add up to more than 10 pcs."""
+    from app.box_stock import apply_count
+    from app.floor_stock import recount_flag
+    if not payload.plan_hash:
+        raise HTTPException(status_code=400, detail="Check first. Nothing was changed.")
+    counts, found, boxes = _recount_args(payload)
+    return {"status": "ok", **_commit(db, lambda: apply_count(
+        db, payload.code, counts, found, boxes, "", payload.plan_hash, _actor(user), (user.role or "").upper(),
+        user.id, kind="Recount", enforce_limit=False, after=recount_flag(db, user.id)), "recount")}
+
+
+# ------------------------------------------------------------------------------------------------- F4: Move
+@router.post("/api/floor/move/preview", dependencies=[Depends(require_floor_worker)])
+def floor_move_preview(payload: FloorMapPayload, db: Session = Depends(get_db)):
+    from app.box_stock import plan_move
+    from app.stock_scan import find_location
+    return plan_move(db, find_location(db, payload.code), payload.boxes)
+
+
+@router.post("/api/floor/move/apply")
+def floor_move_apply(payload: FloorMapPayload, db: Session = Depends(get_db),
+                     user: WarehouseUser = Depends(require_floor_worker)):
+    from app.box_stock import apply_move
+    if not payload.plan_hash:
+        raise HTTPException(status_code=400, detail="Check first. Nothing was changed.")
+    return {"status": "ok", **_commit(db, lambda: apply_move(db, payload.code, payload.boxes, "", payload.plan_hash,
+                                                              _actor(user), user.id), "move")}
+
+
+# ------------------------------------------------------------------------------------------------- review flags
+class ReviewedPayload(BaseModel):
+    note: Optional[str] = Field(None, max_length=500)
+
+
+@router.get("/api/review-flags", dependencies=[Depends(require_user)])
+def review_flags(db: Session = Depends(get_db)):
+    """READ ONLY: open flags, newest first."""
+    from app.floor_stock import open_flags
+    return open_flags(db)
+
+
+@router.post("/api/review-flags/{flag_id}/reviewed")
+def review_flag_reviewed(flag_id: int, payload: ReviewedPayload, db: Session = Depends(get_db),
+                         user: WarehouseUser = Depends(require_supervisor)):
+    from app.floor_stock import mark_reviewed
+    return {"status": "ok", **_commit(db, lambda: mark_reviewed(db, flag_id, payload.note, user.id), "review")}
