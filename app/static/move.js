@@ -167,4 +167,7 @@ if (typeof document !== "undefined" && document.getElementById("boxForm")) {
   $("previewBtn").addEventListener("click", preview);
   $("note").addEventListener("input", invalidate);
   renderBoxes();
+  // Opened from the floor app: /move?box=LPN10000001 (the box is listed; the new spot is still scanned).
+  const startBox = new URLSearchParams(window.location.search).get("box");
+  if (startBox) addBox(startBox);
 }

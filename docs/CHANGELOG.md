@@ -1,5 +1,26 @@
 # Changelog
 
+## Floor app F2: /floor home, universal scanner, search (branch `feature/floor-app`, not deployed)
+
+No migration, no database change, no new environment variable. Read only: the floor app only makes GET requests to
+existing APIs (`/api/locations/lookup`, `/api/boxes/lookup`, `/api/styles/...`, `/api/auth/me`).
+- `/floor` (any logged-in user; not logged in -> `/login?next=/floor`): dark mobile app, one column, 52 px+ buttons.
+  HOME: search "Search style, box, spot" with a scan icon, big black SCANNER button, + Add box / Map / Take out /
+  Recount / Move. Add box and Take out show "Coming next" (F3 / F4). Map, Recount and Move open the existing screens,
+  which are ADMIN / MANAGER only: for staff they are greyed out ("Supervisor only for now").
+- SCANNER: handheld mode, the camera stays open; a result card slides up after each read (beep + vibrate). Spot ->
+  pieces, boxes, styles, "Map here" / "Recount"; box -> state in plain words, contents, spot, "Move"; style -> every spot
+  and the total; product barcodes (UPC / EAN) and anything else -> "Not an Alexander label", nothing changes.
+- Search: style / box / spot typed -> the same cards (close style matches offered). Bluetooth trigger scanners
+  (keyboard wedge: fast text + Enter) count as a scan, also when nothing is focused.
+- PWA: `/floor/manifest.webmanifest` (standalone, `#111827`, 192 / 512 / maskable icons, apple-touch-icon): "Add to
+  Home Screen" opens it full screen. No service worker (no offline copy of stock data).
+- `scanner.js` (`v=4` on every page): `continuous` option (handheld mode, same code reported once while in view),
+  `Scanner.card()` / `showCard()`. One-read mode unchanged.
+- `/stock-scan?mode=count&code=R3-S5-L2` and `/move?box=LPN10000001` open with the spot / box filled in.
+- Tests: `tests/test_floor.py`, `tests/js/floor.test.js`, handheld tests in the scanner tests; the static-pages check
+  covers `floor.html` and now ignores text in strings and callback parameters.
+
 ## Floor app F1: blank box labels (branch `feature/blank-labels`, not deployed)
 
 **Migration 0011 (add-only, no existing row changes).** Take a production backup before deploying, as for 0010.

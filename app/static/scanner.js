@@ -2,7 +2,12 @@
 // Back camera, centre scan box, continuous autofocus where the device allows it, beep + vibrate.
 // Formats: QR, Code 128, UPC-A, EAN-13, Code 39 and GS1-128 (a Code 128 with FNC1).
 //
-//   Scanner.open({ title, accept(text, format) -> { value } | { hint }, onResult(value, format), onCancel() })
+//   Scanner.open({ title, accept(text, format) -> { value } | { hint }, onResult(value, format), onCancel(),
+//                  continuous })
+//
+// continuous (handheld mode, the floor app): the camera stays open after a read; onResult runs for every new code and
+// the page shows its answer in Scanner.card() (a panel that slides up over the bottom of the camera view). The same
+// code is not reported again while it stays in view (until it has been out of view for REPEAT_MS). Close stops it.
 //
 // A read counts only when the same text is decoded twice within CONFIRM_MS (guards against a one-frame misread).
 // accept() decides if the code is the right kind: { hint } keeps the camera open and shows the hint. The overlay also
@@ -12,6 +17,7 @@ const SCANNER_VENDOR = "/static/vendor/zxing-wasm-3.1.8/";
 const SCANNER_FORMATS = ["QRCode", "Code128", "UPCA", "EAN13", "Code39"];   // GS1-128 is a Code 128 (symbology ]C1)
 const PLAY_TIMEOUT_MS = 3000;
 const CONFIRM_MS = 1000;
+const REPEAT_MS = 2500;
 
 // ---------------------------------------------------------------- pure helpers (node tests: tests/js/scanner.test.js)
 // Same rules as the server (app/location_labels.py): R3-S5-L2, R3-GF-L1, R3-GB-L1, W-SF-L1, W-SB-L1, R-RECEIVING ...
@@ -65,6 +71,17 @@ function makeConfirmer(windowMs = CONFIRM_MS) {
   };
 }
 
+// Handheld mode: report(text, nowMs) -> true for a new code, false while the same code is still being seen (each
+// sighting extends the quiet time). A different code always counts.
+function makeRepeatGuard(quietMs = REPEAT_MS) {
+  let last = null, seen = 0;
+  return (text, now) => {
+    const again = text === last && now - seen < quietMs;
+    last = text; seen = now;
+    return !again;
+  };
+}
+
 function nextCamera(devices, currentId) {
   if (!devices || !devices.length) return null;
   const i = devices.findIndex(d => d.deviceId === currentId);
@@ -100,8 +117,8 @@ function describeCameraError(err, env) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { LOCATION_PATTERN, BOX_PATTERN, normalizeScanText, acceptLocation, acceptBox, acceptLocationOrBox,
-                     formatName, scanBoxRect, makeConfirmer, nextCamera, describeCameraError, CONFIRM_MS,
-                     SCANNER_VENDOR };
+                     formatName, scanBoxRect, makeConfirmer, makeRepeatGuard, nextCamera, describeCameraError, CONFIRM_MS,
+                     REPEAT_MS, SCANNER_VENDOR };
 }
 
 // ---------------------------------------------------------------- browser part
@@ -110,7 +127,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     let decoderReady = null;   // promise: script + WASM loaded once per page
     let audioCtx = null;
     let run = 0;               // each camera start has its own number; an old one stops itself
-    let opts = null, stream = null, deviceId = null;
+    let opts = null, stream = null, deviceId = null, repeat = null;
     let ov = null;
     const $ = id => document.getElementById(id);
     // Show / hide with an inline style, never the `hidden` attribute: a Tailwind display class (the overlay's `flex`)
@@ -185,6 +202,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       err.id = "scannerError"; show(err, false);
       stage.append(video, box, tap, err);
 
+      // Handheld mode: the page's answer for the last scan, sliding up over the bottom of the camera view.
+      const card = el("div", "absolute inset-x-0 bottom-0 max-h-[55%] overflow-y-auto bg-slate-900 border-t-2 " +
+                      "border-orange-500 rounded-t-2xl p-4 shadow-2xl");
+      card.id = "scannerCard";
+      Object.assign(card.style, { transition: "transform 180ms ease-out", transform: "translateY(100%)" });
+      show(card, false);
+      stage.appendChild(card);
+
       const bottom = el("div", "px-4 py-3 bg-slate-900 space-y-2");
       const hint = el("div", "text-sm font-semibold text-amber-300 min-h-[1.25rem]");
       hint.id = "scannerHint";
@@ -234,7 +259,19 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     function close() {
       stopStream();
       opts = null;
+      showCard(false);
       show(ov, false);
+    }
+
+    function card() { overlay(); return $("scannerCard"); }
+
+    function showCard(on) {
+      const c = $("scannerCard");
+      if (!c) return;
+      if (!on) { show(c, false); c.style.transform = "translateY(100%)"; return; }
+      show(c, true);
+      c.scrollTop = 0;
+      setTimeout(() => { c.style.transform = "translateY(0)"; }, 20);   // slide up
     }
 
     // A code from the camera (confirmed) or typed: accept -> result and close; wrong kind -> hint, keep scanning.
@@ -242,10 +279,19 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (!opts) return;
       const verdict = opts.accept ? opts.accept(text, format) : { value: text };
       if (verdict && verdict.hint) { hint(verdict.hint); return; }
+      const value = verdict ? verdict.value : text;
+      if (opts.continuous) {               // handheld: keep scanning; the same code in view is reported once
+        if (!typed && !repeat(value, performance.now())) return;
+        if (!typed) feedback();
+        hint("");
+        $("scannerTyped").value = "";
+        opts.onResult(value, format);
+        return;
+      }
       const o = opts;
       if (!typed) feedback();
       close();
-      o.onResult(verdict ? verdict.value : text, format);
+      o.onResult(value, format);
     }
 
     function playWithTimeout(video) {
@@ -338,13 +384,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (audioCtx.state === "suspended") audioCtx.resume();
       } catch (e) { audioCtx = null; }
       opts = o;
+      repeat = makeRepeatGuard();
       show(overlay(), true);
+      showCard(false);
       $("scannerTitle").textContent = o.title || "Scan";
+      $("scannerCancel").textContent = o.continuous ? "Close" : "Cancel";
       $("scannerTyped").value = "";
       hint("");
       startCamera();
     }
 
-    return { open, close, acceptLocation, acceptBox, acceptLocationOrBox };
+    return { open, close, card, showCard, acceptLocation, acceptBox, acceptLocationOrBox };
   })();
 }

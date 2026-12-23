@@ -417,5 +417,8 @@ if (typeof document !== "undefined" && document.getElementById("locForm")) {
   $("countAddFound").addEventListener("click", () => { lineEditor($("foundLines"), false); invalidate(); });
   $("note").addEventListener("input", invalidate);
   document.querySelectorAll(".mode-btn").forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode)));
-  setMode("map");
+  // Opened from the floor app: /stock-scan?mode=count&code=R3-S5-L2 (the spot is loaded, nothing else is filled in).
+  const params = new URLSearchParams(window.location.search);
+  setMode(params.get("mode") === "count" ? "count" : "map");
+  if (params.get("code")) load(params.get("code"));
 }
