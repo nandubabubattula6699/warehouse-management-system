@@ -1,5 +1,22 @@
 # Changelog
 
+## Floor app F1: blank box labels (branch `feature/blank-labels`, not deployed)
+
+**Migration 0011 (add-only, no existing row changes).** Take a production backup before deploying, as for 0010.
+- New box states: BLANK (printed, nothing in it, no spot, source PREPRINT), WAITING (filled, no spot, not in stock until
+  mapped) and VOID (spoiled / lost blank label, reason required, final). New events BLANK_CREATED, FILLED, VOIDED.
+- Database guard: a new box starts BLANK (PREPRINT only) or IN_STOCK; BLANK -> WAITING or VOID; WAITING -> IN_STOCK only;
+  nothing goes back to BLANK; VOID and EMPTY are final; lines only on IN_STOCK / MISSING / WAITING boxes; a WAITING box
+  must have lines (checked at commit). Downgrade refuses while any blank-label box or event exists.
+- `/boxes` "Blank box labels" (ADMIN or MANAGER): create 1-1000 blank labels and print them (Avery 6240 with start
+  position, or 4x2): Code 128 + the number only. The exact numbers are listed (gaps possible, never reused). Labels
+  created but never printed are listed with "Print them". Reprint (reason) or void (reason) by number or range.
+- Fix: Map / Count / Move treated any box state other than IN_STOCK / EMPTY as MISSING. They now refuse BLANK,
+  WAITING and VOID boxes with their own message (before 0011 no such box could exist).
+- Lookup (`/loc`) says what a blank / waiting / voided box is (`loc.js?v=38`). Box label prints allow up to 1000 labels.
+- Test helper `tests/label_pdf_reader.py`: Code 128 set C value 99 is the digits "99" (it was read as a code switch).
+- Filling (Add box), mapping waiting boxes and the dashboard "Waiting to be mapped" line come with F3.
+
 ## Fix: dashboard style search and QUICK buttons (branch `fix/dashboard-search`, not deployed)
 
 No migration, no database change.

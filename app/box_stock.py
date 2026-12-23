@@ -89,6 +89,15 @@ def _target_of(items, newrows, key, pack):
     return newrows.target(key, pack)
 
 
+# Box states Map / Count / Move refuse (only IN_STOCK and MISSING boxes are scanned into a stock change).
+NOT_SCANNABLE = {
+    "BLANK": "This is a blank label: nothing is recorded in this box yet. Fill it first (Add box, floor app).",
+    "WAITING": "This box is waiting to be mapped (filled, not in stock yet). Mapping waiting boxes comes with the "
+               "floor app.",
+    "VOID": "This label was voided (spoiled or lost). Its number is never used. Put a new label on the box.",
+}
+
+
 def _scan_boxes(db, loc, raw_codes, for_update):
     """Scanned box codes -> entries in scan order: {code, box, status HERE / ELSEWHERE / MISSING, from, errors}."""
     if len(raw_codes) > MAX_SCANNED_BOXES:
@@ -112,9 +121,11 @@ def _scan_boxes(db, loc, raw_codes, for_update):
             e["errors"].append("This box is EMPTY (final). Its number is never used again.")
         elif box.state == "IN_STOCK" and box.location_id == loc.id:
             e["status"] = "HERE"
-        else:
+        elif box.state in ("IN_STOCK", "MISSING"):
             e["status"] = "ELSEWHERE" if box.state == "IN_STOCK" else "MISSING"
             e["from"] = where.get(box.location_id)
+        else:                    # BLANK / WAITING / VOID or anything new: never guessed into a stock change
+            e["errors"].append(NOT_SCANNABLE.get(box.state, f"This box is {box.state}: it can't be used here."))
         seen.add(c)
         entries.append(e)
     return entries

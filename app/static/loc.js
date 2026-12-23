@@ -31,7 +31,20 @@ function fail(text) {
   show("message", true);
 }
 
+// Where a box is, in words (node tests: tests/js/loc_box.test.js).
+function boxWhereText(data) {
+  if (data.location) {
+    return `${data.state === "MISSING" ? "Last seen at" : "At"} ${data.location} · ${data.location_description}`;
+  }
+  return {
+    BLANK: "Blank label: nothing is recorded in this box yet (not in stock, no spot).",
+    WAITING: "Waiting to be mapped: filled, not on a shelf yet. Not in stock until it is mapped.",
+    VOID: "Voided label (spoiled or lost): this number is never used.",
+  }[data.state] || "No location (empty box).";
+}
+
 function boxHead(summary) {
+  if (!summary.line_count) return "Nothing recorded in this box";
   return summary.mixed ? `MIXED · ${summary.line_count} lines` : `${summary.style} · ${summary.color}`;
 }
 
@@ -81,10 +94,9 @@ function renderBox(data) {
   document.getElementById("boxCode").textContent = data.code;
   const state = document.getElementById("boxState");
   state.textContent = data.state.replace("_", " ");
-  state.className = "text-xs font-bold uppercase " + (data.state === "IN_STOCK" ? "text-emerald-400" : "text-red-400");
-  document.getElementById("boxWhere").textContent = data.location
-    ? `${data.state === "MISSING" ? "Last seen at" : "At"} ${data.location} · ${data.location_description}`
-    : "No location (empty box).";
+  state.className = "text-xs font-bold uppercase " + (data.state === "IN_STOCK" ? "text-emerald-400"
+    : (data.state === "BLANK" || data.state === "WAITING") ? "text-amber-300" : "text-red-400");
+  document.getElementById("boxWhere").textContent = boxWhereText(data);
   document.getElementById("boxHead").textContent = `${boxHead(data.summary)} · ${data.summary.total} pcs`;
   const check = document.getElementById("boxCheck");
   check.textContent = "";
@@ -129,6 +141,11 @@ async function lookup(raw) {
   }
 }
 
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { codeFrom, boxWhereText, boxHead };
+}
+
+if (typeof document !== "undefined") {
 document.getElementById("scanForm").addEventListener("submit", (ev) => {
   ev.preventDefault();
   const input = document.getElementById("scanInput");
@@ -148,3 +165,4 @@ document.getElementById("cameraBtn").addEventListener("click", () => {
 
 const fromPath = window.location.pathname.replace(/^\/loc\/?/, "");
 if (fromPath) lookup(decodeURIComponent(fromPath));
+}

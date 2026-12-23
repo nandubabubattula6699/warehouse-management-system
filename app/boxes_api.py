@@ -6,6 +6,9 @@
   POST /api/boxes/label/apply         create exactly the previewed boxes (no stock change, LABELLED events)
   POST /api/boxes/labels.pdf          print labels: first print recorded, a reprint needs a reason
   GET  /api/boxes/lookup?q=           one box: contents, spot, state, last events, check flags (any logged-in user)
+  POST /api/boxes/blank               create 1-1000 BLANK boxes for blank labels; returns the exact numbers
+  GET  /api/boxes/blank/unprinted     BLANK boxes whose label was never printed
+  POST /api/boxes/void                spoiled / lost blank labels -> VOID (reason required, final)
   GET  /move                          Move boxes page (ADMIN or MANAGER)
   POST /api/move/preview              scanned boxes -> a spot: each line from -> to (changes nothing)
   POST /api/move/apply                exactly the previewed move: MOVE_OUT / MOVE_IN, box location, MOVED event
@@ -53,10 +56,20 @@ class MovePayload(BaseModel):
 
 
 class PrintBoxLabelsPayload(BaseModel):
-    codes: List[str] = Field(default_factory=list, max_length=500)
+    codes: List[str] = Field(default_factory=list, max_length=1000)
     reason: Optional[str] = Field(None, max_length=200)
     size: Optional[str] = Field(None, max_length=20)      # "4x2" (default) or "6240" (Avery sheet)
     start: Optional[Any] = None                           # Avery 6240: first label position 1-30
+
+
+class BlankBoxesPayload(BaseModel):
+    count: Any = None                                      # 1 .. 1000
+    note: Optional[str] = Field(None, max_length=150)
+
+
+class VoidBoxesPayload(BaseModel):
+    codes: List[str] = Field(default_factory=list, max_length=1000)
+    reason: Optional[str] = Field(None, max_length=200)
 
 
 def _specs(payload: LabelBoxesPayload) -> list:
@@ -161,7 +174,10 @@ def box_labels_pdf(payload: PrintBoxLabelsPayload, db: Session = Depends(get_db)
     except HTTPException:
         db.rollback()
         raise
-    name = (views[0]["code"] if len(views) == 1 else f"{len(views)}_boxes") + ("_avery6240" if size == "6240" else "")
+    blank = all(v.get("state") == "BLANK" for v in views)
+    name = (views[0]["code"] if len(views) == 1 else
+            f"{len(views)}_{'blank' if blank else 'boxes'}_{views[0]['code']}-{views[-1]['code']}")
+    name += "_avery6240" if size == "6240" else ""
     return Response(content=pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="box_labels_{name}.pdf"',
                              "Cache-Control": "no-store"})
@@ -172,3 +188,38 @@ def box_lookup(q: str = Query(..., max_length=200), db: Session = Depends(get_db
     """READ ONLY."""
     from app.boxes import box_view, find_box
     return box_view(db, find_box(db, q))
+
+
+def _commit(db: Session, fn):
+    try:
+        result = fn()
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This conflicts with existing data. Nothing was changed.")
+    return result
+
+
+@router.post("/api/boxes/blank")
+def blank_create(payload: BlankBoxesPayload, db: Session = Depends(get_db),
+                 user: WarehouseUser = Depends(require_supervisor)):
+    """Creates the BLANK boxes (BLANK_CREATED events). Printing them is a separate call to /api/boxes/labels.pdf, which
+    records LABEL_PRINTED; numbers not printed yet stay listed in /api/boxes/blank/unprinted."""
+    from app.boxes import create_blank_boxes
+    return {"status": "ok", **_commit(db, lambda: create_blank_boxes(db, payload.count, payload.note, user.id))}
+
+
+@router.get("/api/boxes/blank/unprinted", dependencies=[Depends(require_supervisor)])
+def blank_unprinted(db: Session = Depends(get_db)):
+    from app.boxes import unprinted_blanks
+    return unprinted_blanks(db)
+
+
+@router.post("/api/boxes/void")
+def blank_void(payload: VoidBoxesPayload, db: Session = Depends(get_db),
+               user: WarehouseUser = Depends(require_supervisor)):
+    from app.boxes import void_blank_boxes
+    return {"status": "ok", **_commit(db, lambda: void_blank_boxes(db, payload.codes, payload.reason, user.id))}

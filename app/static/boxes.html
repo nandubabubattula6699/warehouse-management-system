@@ -22,6 +22,47 @@
     <p class="text-xs text-slate-400">Give the boxes already on a shelf their box number (LPN). Part 2 storage spots only; Allbirds is never boxed here.
       Labelling moves no stock: the pieces stay on the same row. Each box is recorded under your name; nothing is deleted.</p>
 
+    <section id="blankSection" class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+      <h2 class="text-sm font-black uppercase tracking-wider text-white">Blank box labels</h2>
+      <p class="text-xs text-slate-400">Print box labels before the boxes are filled. Each number is recorded as a blank box under your name:
+        no spot, nothing in it, not in stock. Filling (Add box) and mapping come with the floor app. Numbers are never reused;
+        they can have gaps if someone saves a box at the same moment, so the exact numbers are listed below.</p>
+      <div class="flex flex-wrap items-center gap-2">
+        <label class="text-xs text-slate-300 flex items-center gap-1">How many
+          <input id="blankCount" type="number" min="1" max="1000" value="30" class="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-slate-100">
+        </label>
+        <input id="blankNote" type="text" maxlength="150" placeholder="Note (optional, e.g. for the March container)"
+               class="flex-1 min-w-[12rem] bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+        <select id="blankSize" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm">
+          <option value="6240">Avery 6240 sheet (30 per page)</option>
+          <option value="4x2">4 x 2 in (thermal)</option>
+        </select>
+        <label id="blankStartWrap" class="text-xs text-slate-400 flex items-center gap-1">Start at position
+          <input id="blankStart" type="number" min="1" max="30" value="1" class="w-16 bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-slate-100">
+        </label>
+        <button type="button" id="blankCreateBtn" class="bg-sky-600 hover:bg-sky-500 text-white font-black px-4 py-2 rounded-lg text-sm disabled:opacity-40">Create and print</button>
+      </div>
+      <div id="blankMessage" class="text-sm" hidden></div>
+      <div id="blankUnprinted" class="flex flex-wrap items-center gap-2 text-sm text-amber-300" hidden>
+        <span id="blankUnprintedText"></span>
+        <button type="button" id="blankUnprintedBtn" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1 rounded-lg text-xs font-semibold text-slate-100">Print them</button>
+      </div>
+      <details class="text-sm">
+        <summary class="cursor-pointer text-xs font-bold uppercase text-slate-300">Reprint or void blank labels by number</summary>
+        <div class="mt-2 space-y-2">
+          <textarea id="blankCodes" rows="2" placeholder="LPN10000101, LPN10000102 or a range LPN10000101..LPN10000130"
+                    class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono uppercase"></textarea>
+          <div class="flex flex-wrap items-center gap-2">
+            <input id="blankReason" type="text" maxlength="200" placeholder="Reason (needed: reprint, or void a spoiled / lost label)"
+                   class="flex-1 min-w-[12rem] bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+            <button type="button" id="blankReprintBtn" class="bg-sky-600 hover:bg-sky-500 text-white font-black px-3 py-2 rounded-lg text-xs">Print these</button>
+            <button type="button" id="blankVoidBtn" class="bg-red-700 hover:bg-red-600 text-white font-black px-3 py-2 rounded-lg text-xs">Void these</button>
+          </div>
+          <p class="text-[11px] text-slate-400">Void only blank labels that will never be used (printed wrong, sheet lost). A voided number is final and never printed again.</p>
+        </div>
+      </details>
+    </section>
+
     <form id="locForm" class="flex gap-2" autocomplete="off">
       <input id="locInput" type="text" placeholder="Scan or type the location, e.g. R91-S1-L1"
              class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-3 text-base font-mono uppercase text-white">
@@ -87,6 +128,6 @@
   </main>
 
   <script src="/static/scanner.js?v=3"></script>
-  <script src="/static/boxes.js?v=2"></script>
+  <script src="/static/boxes.js?v=3"></script>
 </body>
 </html>

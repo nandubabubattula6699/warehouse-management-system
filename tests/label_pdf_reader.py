@@ -139,14 +139,14 @@ def decode_code128_row(row) -> str:
         raise ValueError("checksum does not match")
     text, mode = [], {103: "A", 104: "B", 105: "C"}[start]
     for v in data:
-        if v == 99:
+        if mode == "C" and v < 100:          # in set C, 0-99 are digit pairs (99 = "99", not a code switch)
+            text.append(f"{v:02d}")
+        elif v == 99:
             mode = "C"
         elif v == 100:
             mode = "B"
         elif v == 101:
             mode = "A"
-        elif mode == "C":
-            text.append(f"{v:02d}")
         elif mode == "B":
             text.append(chr(v + 32))
         else:
