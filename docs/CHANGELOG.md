@@ -1,5 +1,28 @@
 # Changelog
 
+## Floor app F4: Take out, Recount, Move + review flags (branch `feature/floor-takeout-recount-move`, not deployed)
+
+Migration **0012_review_flags** (add-only): new table `review_flags`; no existing row changes. DB guard: never
+deleted; only "reviewed" (who, when, note) can be set, once. Downgrade refuses while any flag exists. No new
+environment variable.
+- /floor: Take out, Recount and Move are real floor flows for STAFF, MANAGER and ADMIN (the links to the office
+  screens are gone; the scan card buttons Map here / Recount / Move / Take out open the floor flows). Every change is
+  a stock movement / box event with the user and time. Allbirds (Part 1) stock refused everywhere.
+- Take out (no limit): scan boxes (camera stays open, list with ×, running total) or a spot (= all its boxes in stock;
+  loose pieces stay). "Some pcs" per box (never more than the box has). Reason required: Picked for order (order #
+  required) / Damaged / Return to vendor / Correction. Confirm "Take out N boxes (X pcs) for ...?" -> STOCK_OUT from
+  the spot rows (never below 0; a row left at 0 is hidden with a DEACTIVATE movement), whole boxes EMPTY (EMPTIED),
+  some pcs: lines replaced by what is left (CONTENTS_CHANGED). One transaction, all or nothing. Only IN_STOCK boxes.
+  More than 10 pcs for Damaged / Return to vendor / Correction -> TAKE_OUT review flag per spot (never blocks).
+- Recount (blind): scan the spot, every box seen, the loose pcs of each item ("No loose pieces (all 0)", "+ Item not
+  in the list"), "Spot done". The floor never sees expected numbers (`/api/floor/recount/preview` returns only what
+  to fix). The worker's count applies (no manager limit on the floor; the office Count keeps managers ±10 per line,
+  admins above). Unscanned IN_STOCK boxes -> MISSING; a MISSING box scanned -> found (back in stock here). When the
+  line differences add up to more than 10 pcs (either way: +8 and -8 = 16) -> RECOUNT review flag.
+- Move: scan boxes, then the new spot -> confirm "Move N boxes (X pcs) to SPOT?" -> same rules as /move.
+- Office Dashboard: "Needs review" panel (spot, who, when, expected vs counted, lines) with "Reviewed" + note for
+  managers / admins (`GET /api/review-flags`, `POST /api/review-flags/{id}/reviewed`).
+
 ## Floor app F3: + Add box and Map (branch `feature/floor-add-map`, not deployed)
 
 No migration (0011 already allows BLANK -> WAITING -> IN_STOCK), no new environment variable.

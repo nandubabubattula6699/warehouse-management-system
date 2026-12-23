@@ -73,11 +73,12 @@ from app.database import SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import WarehouseUser  # noqa: E402
 
-TABLES = ["box_events", "box_lines", "boxes", "stock_movements", "location_changes", "inventory_items", "locations",
+TABLES = ["review_flags", "box_events", "box_lines", "boxes", "stock_movements", "location_changes", "inventory_items", "locations",
           "inbound_shipment_items", "inbound_shipments", "warehouse_users", "warehouse_locations"]
 # Append-only / never-delete guards, switched off only while the test cleanup truncates (production never does this).
 GUARD_TRIGGERS = [("location_changes", "trg_location_changes_append_only"), ("boxes", "trg_boxes_no_truncate"),
-                  ("box_lines", "trg_box_lines_no_truncate"), ("box_events", "trg_box_events_append_only")]
+                  ("box_lines", "trg_box_lines_no_truncate"), ("box_events", "trg_box_events_append_only"),
+                  ("review_flags", "trg_review_flags_no_truncate")]
 
 PASSWORD = "Correct-Horse-Battery-9"
 

@@ -732,20 +732,21 @@ def apply_map(db, code: str, raw_lines: list, raw_boxes: list, note: str, plan_h
 
 
 def apply_count(db, code: str, counts: list, found: list, raw_boxes: list, note: str, plan_hash: str, actor: str,
-                role: str, user_id: int) -> dict:
-    """Caller commits."""
+                role: str, user_id: int, kind: str = "Count", enforce_limit: bool = True, after=None) -> dict:
+    """Caller commits. kind "Recount" + enforce_limit False = the floor Recount: the worker's count applies whatever the
+    difference; after(loc, plan) then records a review flag when it is big (app/floor_stock.py)."""
     loc, plan = _locked(db, code, plan_hash,
                         lambda loc: _plan_count(db, loc, counts, found, raw_boxes, for_update=True))
     if not plan["ok"]:
         raise HTTPException(status_code=409, detail="The preview has lines to fix. Nothing was changed.")
-    if plan["needs_admin"] and role != "ADMIN":
+    if enforce_limit and plan["needs_admin"] and role != "ADMIN":
         raise HTTPException(status_code=403, detail=f"A line differs by more than {COUNT_MANAGER_LIMIT} pcs: an admin "
                                                     f"must apply this count. Nothing was changed.")
     if not plan["changes"] and not plan["confirm_only"]:
         raise HTTPException(status_code=409, detail="The count matches the records and no box was scanned: "
                                                     "nothing to record.")
     note = (note or "").strip()
-    w = _Writer(db, loc, plan["_newrows"], actor, user_id, note, "Count")
+    w = _Writer(db, loc, plan["_newrows"], actor, user_id, note, kind)
     for op in plan["_ops"]:
         if op[0] == "OUT":
             w.out(op[1], op[2], op[3])
@@ -764,11 +765,12 @@ def apply_count(db, code: str, counts: list, found: list, raw_boxes: list, note:
             elif row.quantity != op[2]:
                 w.move(row, op[2] - row.quantity, "SET_EXACT", w.reason())
     db.flush()
-    text = _event_note("Count", loc, note[:150], confirm=plan["confirm_only"])
+    text = _event_note(kind, loc, note[:150], confirm=plan["confirm_only"])
     for op in plan["_box_ops"]:
         w.box(op, text)
     db.flush()
-    return {"code": loc.code, "changes": plan["changes"], "confirmed": plan["confirm_only"],
+    extra = after(loc, plan) if after else {}
+    return {**extra, "code": loc.code, "changes": plan["changes"], "confirmed": plan["confirm_only"],
             "boxes_counted": sum(1 for b in plan["boxes"] if b["action"] == "COUNTED"),
             "pieces_before": plan["pieces_before"],
             "pieces_counted": plan["pieces_counted"],

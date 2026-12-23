@@ -22,7 +22,7 @@ from tests.conftest import ROOT, TEST_DB_URL, _ensure_database_exists
 MIGR_DB_URL = urlunsplit(urlsplit(TEST_DB_URL)._replace(path="/warehouse_migrations_test"))
 assert urlsplit(MIGR_DB_URL).path.endswith("_test")  # same local *_test safety rule as conftest
 
-HEAD = "0011"
+HEAD = "0012"
 
 
 def test_models_match_migrated_schema():
@@ -546,7 +546,7 @@ def test_0011_changes_no_row_and_round_trips(migr_engine):
             with migr_engine.connect() as conn:
                 assert conn.execute(text("SELECT count(*) FROM pg_proc WHERE proname IN "
                                          "('box_lines_insert_guard', 'boxes_waiting_has_lines')")).scalar() == 0
-    assert "0011 (head)" in _alembic("current").stdout
+    assert f"{HEAD} (head)" in _alembic("current").stdout
 
 
 def _blank(conn, number, source="PREPRINT", state="BLANK", loc=None):
@@ -641,4 +641,62 @@ def test_0011_database_rules_for_blank_boxes(migr_engine):
     # Downgrade refuses while blank labels are recorded.
     r = _alembic("downgrade", "0010", ok=False)
     assert r.returncode != 0 and "Downgrade 0011 refused" in r.stderr
-    assert "0011 (head)" in _alembic("current").stdout
+    assert _alembic("current").stdout.split()[0] == "0011"
+
+
+# ---------------------------------------------------------------- 0012: review flags (add-only)
+def test_0012_changes_no_row_and_round_trips(migr_engine):
+    """0011 (with boxes) -> 0012 -> 0011 -> 0012: every existing row identical each time; the new table starts empty."""
+    _to_0010_with_boxes(migr_engine)
+    _alembic("upgrade", "0011")
+    before, boxes_before, line_before = _all_rows(migr_engine), _box_rows(migr_engine), _line_snapshot(migr_engine)
+    for step in ("0012", "0011", "0012"):
+        (_alembic("upgrade", step) if step == "0012" else _alembic("downgrade", step))
+        assert _all_rows(migr_engine) == before, step
+        assert _box_rows(migr_engine) == boxes_before, step
+        assert _line_snapshot(migr_engine) == line_before, step
+        with migr_engine.connect() as conn:
+            exists = conn.execute(text("SELECT to_regclass('review_flags') IS NOT NULL")).scalar()
+            assert exists == (step == "0012"), step
+            if exists:
+                assert conn.execute(text("SELECT count(*) FROM review_flags")).scalar() == 0
+            else:
+                assert conn.execute(text("SELECT count(*) FROM pg_proc WHERE proname = 'review_flags_guard'")
+                                    ).scalar() == 0
+    assert _alembic("current").stdout.split()[0] == "0012"
+
+
+def test_0012_database_rules_for_review_flags(migr_engine):
+    _to_0010_with_boxes(migr_engine)
+    _alembic("upgrade", "0012")
+    with migr_engine.begin() as conn:
+        loc = conn.execute(text("SELECT min(id) FROM locations")).scalar()
+        flag = conn.execute(text(
+            "INSERT INTO review_flags (kind, location_id, expected_pcs, counted_pcs, lines, created_by) "
+            "VALUES ('RECOUNT', :l, 20, 5, '[{\"style\": \"VDA\"}]', 1) RETURNING id"), {"l": loc}).scalar()
+    ins = ("INSERT INTO review_flags (kind, location_id, expected_pcs, counted_pcs, lines, created_by) "
+           "VALUES (:k, :l, :e, :c, CAST(:j AS jsonb), 1)")
+    _refused(migr_engine, ins, "ck_review_flags_kind", k="OTHER", l=loc, e=1, c=1, j="[]")
+    _refused(migr_engine, ins, "ck_review_flags_pcs", k="RECOUNT", l=loc, e=-1, c=1, j="[]")
+    _refused(migr_engine, ins, "ck_review_flags_lines", k="RECOUNT", l=loc, e=1, c=1, j="{}")
+    _refused(migr_engine, "INSERT INTO review_flags (kind, location_id, expected_pcs, counted_pcs, created_by, "
+                          "review_note) VALUES ('RECOUNT', :l, 1, 1, 1, 'x')", "ck_review_flags_note", l=loc)
+    # never deleted; nothing but "reviewed" may change, and only once
+    _refused(migr_engine, "DELETE FROM review_flags", "never deleted")
+    _refused(migr_engine, "TRUNCATE review_flags", "never deleted")
+    _refused(migr_engine, "UPDATE review_flags SET counted_pcs = 20 WHERE id = :i", "only", i=flag)
+    _refused(migr_engine, "UPDATE review_flags SET review_note = 'x' WHERE id = :i", "only", i=flag)
+    _refused(migr_engine, "UPDATE review_flags SET reviewed_at = now(), reviewed_by = 1, counted_pcs = 20 "
+                          "WHERE id = :i", "only", i=flag)
+    _refused(migr_engine, "UPDATE review_flags SET reviewed_at = now() WHERE id = :i", "ck_review_flags_reviewed",
+             i=flag)
+    with migr_engine.begin() as conn:
+        conn.execute(text("UPDATE review_flags SET reviewed_at = now(), reviewed_by = 1, review_note = 'checked' "
+                          "WHERE id = :i"), {"i": flag})
+    _refused(migr_engine, "UPDATE review_flags SET review_note = 'again' WHERE id = :i", "already reviewed", i=flag)
+    _refused(migr_engine, "UPDATE review_flags SET reviewed_at = NULL, reviewed_by = NULL WHERE id = :i",
+             "already reviewed", i=flag)
+    # Downgrade refuses while any flag exists.
+    r = _alembic("downgrade", "0011", ok=False)
+    assert r.returncode != 0 and "Downgrade 0012 refused" in r.stderr
+    assert _alembic("current").stdout.split()[0] == "0012"
