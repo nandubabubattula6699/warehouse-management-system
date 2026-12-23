@@ -10,8 +10,8 @@ This file (PR C) covers:
   - Blank labels (floor app F1, migration 0011, ADMIN or MANAGER): create 1-1000 BLANK boxes (no spot, nothing in them,
     source PREPRINT) with a BLANK_CREATED event each, then print them like any box label. Spoiled or lost blank labels
     are VOIDED with a reason (final).
-  - Add box (floor app F3, any floor worker): scan a BLANK box, type what is in it -> WAITING with its lines and a
-    FILLED event (who / when / what). No stock movement: a WAITING box has no spot and is not stock yet; its pieces
+  - Add box (floor app F3, any floor worker): scan 1 or many BLANK boxes, type what is in them (the same contents for
+    every box) -> each WAITING with identical lines and its own FILLED event (who / when / what), one transaction. No stock movement: a WAITING box has no spot and is not stock yet; its pieces
     become stock (STOCK_IN) when it is mapped (app/box_stock.py, Floor Map).
 
 Rules: Part 2 storage spots only (no special spots, no deactivated spots), Allbirds styles refused, nothing deleted.
@@ -433,33 +433,65 @@ def _fill_lines(raw_lines) -> list:
     return lines
 
 
-def fill_blank_box(db: Session, raw_code: str, raw_lines, user_id: int) -> dict:
-    """Caller commits. Add box: a BLANK box -> WAITING with its lines and a FILLED event. The box row is locked, so two
-    workers can never fill the same label: the second one waits, then sees WAITING and is refused. No stock movement
-    (the box is not on a shelf yet)."""
+MAX_FILL = 100               # blank boxes filled in one save
+
+
+def fill_blank_boxes(db: Session, raw_codes, raw_lines, user_id: int) -> dict:
+    """Caller commits. Add box: 1-MAX_FILL BLANK boxes -> each WAITING with the SAME lines and its own FILLED event. All
+    or nothing: if any label is bad (not a box number, twice, unknown, not BLANK) nothing is saved and the bad label is
+    named. The box rows are locked (in id order), so two workers can never fill the same label: the second one waits,
+    then sees WAITING and is refused. No stock movement (the boxes are not on a shelf yet)."""
     lines = _fill_lines(raw_lines)
-    code = normalize_box_code(raw_code or "")
-    if not BOX_CODE_RE.match(code):
-        raise HTTPException(status_code=400, detail="Not an Alexander box label (LPN + 8 digits). Nothing was saved.")
-    box = find_box(db, code, for_update=True)
-    if box.state != "BLANK":
-        where = ""
-        if box.location_id:
-            where = f" at {db.get(Location, box.location_id).code}"
-        raise HTTPException(status_code=409, detail=(
-            f"{box.code} is not a blank label: it is {STATE_WORDS.get(box.state, box.state)}{where}. "
-            f"Nothing was saved."))
-    box.state, box.updated_at, box.updated_by = "WAITING", func.now(), user_id
-    db.flush()                       # lines can only be added to a WAITING box (DB guard)
-    for n, ln in enumerate(lines, start=1):
-        db.add(BoxLine(box_id=box.id, line_no=n, item_id=None, created_by=user_id, **ln))
+    raw_codes = list(raw_codes or [])
+    if not raw_codes:
+        raise HTTPException(status_code=400, detail="Scan at least one blank box label. Nothing was saved.")
+    if len(raw_codes) > MAX_FILL:
+        raise HTTPException(status_code=400, detail=f"At most {MAX_FILL} boxes in one save. Nothing was saved.")
+    codes = [normalize_box_code(str(c or "")) for c in raw_codes]
+    bad = [c[:40] or "(empty)" for c in codes if not BOX_CODE_RE.match(c)]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Not an Alexander box label (LPN + 8 digits): {', '.join(bad[:10])}. "
+                                                    f"Nothing was saved.")
+    twice = sorted({c for c in codes if codes.count(c) > 1})
+    if twice:
+        raise HTTPException(status_code=400, detail=f"Scanned twice: {', '.join(twice[:10])}. Each box once. "
+                                                    f"Nothing was saved.")
+    boxes = {b.code: b for b in db.query(Box).filter(Box.code.in_(codes)).order_by(Box.id).with_for_update()}
+    unknown = [c for c in codes if c not in boxes]
+    if unknown:
+        raise HTTPException(status_code=404, detail=f"Not in the system: {', '.join(unknown[:10])}. Nothing was saved.")
+    refused = []
+    for c in codes:
+        b = boxes[c]
+        if b.state != "BLANK":
+            where = f" at {db.get(Location, b.location_id).code}" if b.location_id else ""
+            refused.append(f"{c} is not a blank label: it is {STATE_WORDS.get(b.state, b.state)}{where}.")
+    if refused:
+        raise HTTPException(status_code=409, detail=" ".join(refused[:10]) + " Nothing was saved.")
     summary = contents_summary(lines)
     what = (f"{summary['style']} {summary['color']} " + " ".join(summary["size_parts"]) if not summary["mixed"]
             else "MIXED: " + ", ".join(summary["size_parts"]))
-    db.add(BoxEvent(box_id=box.id, event="FILLED", created_by=user_id,
-                    note=f"Filled ({summary['total']} pcs): {what}"[:500]))
+    batch = f", 1 of {len(codes)} filled together" if len(codes) > 1 else ""
+    for c in codes:
+        b = boxes[c]
+        b.state, b.updated_at, b.updated_by = "WAITING", func.now(), user_id
+    db.flush()                       # lines can only be added to a WAITING box (DB guard)
+    for c in codes:
+        b = boxes[c]
+        for n, ln in enumerate(lines, start=1):
+            db.add(BoxLine(box_id=b.id, line_no=n, item_id=None, created_by=user_id, **ln))
+        db.add(BoxEvent(box_id=b.id, event="FILLED", created_by=user_id,
+                        note=f"Filled ({summary['total']} pcs{batch}): {what}"[:500]))
     db.flush()
-    return {"code": box.code, "pieces": summary["total"], "lines": lines, "summary": summary}
+    per_box = summary["total"]
+    return {"codes": codes, "count": len(codes), "pieces_per_box": per_box, "total": per_box * len(codes),
+            "lines": lines, "summary": summary,
+            "code": codes[0], "pieces": per_box}          # one box: same answer as before
+
+
+def fill_blank_box(db: Session, raw_code: str, raw_lines, user_id: int) -> dict:
+    """Caller commits. One box (see fill_blank_boxes)."""
+    return fill_blank_boxes(db, [raw_code], raw_lines, user_id)
 
 
 def waiting_totals(db: Session) -> dict:

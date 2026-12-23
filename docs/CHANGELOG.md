@@ -6,12 +6,14 @@ No migration (0011 already allows BLANK -> WAITING -> IN_STOCK), no new environm
 - Floor workers (STAFF, and ADMIN / MANAGER) may use these two flows; Recount and Move stay supervisor only. Every
   change is recorded with the logged-in user and the time. New endpoints in `app/floor_api.py`: `POST
   /api/floor/add-box`, `GET /api/floor/spot`, `POST /api/floor/map/preview`, `POST /api/floor/map/apply`.
-- + Add box: scan a blank box label (anything else: "Not an Alexander box label", camera stays open), type style /
-  color / size / pcs ("+ Another style" for mixed boxes, "Same as last box"), Save -> the box is WAITING with its
-  lines and a FILLED event (who / when / what). No stock movement yet (decision B). The camera opens again for the next
-  box. Refused, nothing saved: empty style / color / size, pcs not a whole number above 0, an Allbirds style, an item
-  listed twice, a box that is not BLANK (its state in plain words). The box row is locked while saving, so two workers
-  can never fill the same label (the second is refused).
+- + Add box: scan 1 or many blank box labels with the camera open (list with ×, no duplicates, any box that is not
+  BLANK refused with its state; anything else: "Not an Alexander box label"), then "Enter contents for these N boxes":
+  style + color once and a size grid XS S M L XL 2XL 3XL + "add size" (pcs per box), "X pcs per box · N boxes · total
+  Y pcs", "+ Another style/color" for mixed boxes, "Same as last box". Save -> every box WAITING with the same lines and
+  its own FILLED event (who / when / what), ONE transaction: one bad label = nothing saved, the bad label named. Toast
+  "N boxes saved · X pcs each · Y total"; the camera opens again for the next batch. No stock movement yet (decision
+  B). Refused, nothing saved: empty style / color / size, pcs not a whole number above 0, an Allbirds style, an item
+  entered twice. The box rows are locked while saving (in id order), so two workers can never fill the same label.
 - Map: scan a spot (must be an active storage spot; shows "Empty" or "Has X pcs / N boxes"), scan WAITING boxes
   (handheld; list with ×, running total; any other box refused with the reason; no duplicates), "Map N boxes" ->
   "Add N boxes (X pcs) to SPOT?" -> Yes. Each line goes into the spot's stock rows like a typed Map line (same

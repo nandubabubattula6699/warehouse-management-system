@@ -19,16 +19,50 @@ test("a box line needs style, color, size and whole pcs above 0 (same rules as t
   assert.strictEqual(ft.cleanBoxLine({ style: "VDA", color: "RED", size: "S", qty: "100000" }).line.qty, 100000);
 });
 
-test("all lines of a box: errors per line, twice-listed items, total", () => {
-  const ok = ft.checkBoxLines([{ style: "VDA", color: "RED", size: "S", qty: "3" }, { style: "VDA", color: "RED", size: "M", qty: 4 }]);
-  assert.deepStrictEqual([ok.errors, ok.total, ok.lines.length], [[], 7, 2]);
-  const bad = ft.checkBoxLines([{ style: "VDA", color: "RED", size: "S", qty: "3" }, { style: "vda", color: "red", size: "s", qty: 1 },
-                                { style: "VDB", color: "", size: "M", qty: 0 }]);
-  assert.strictEqual(bad.errors.length, 2);
-  assert.match(bad.errors[0], /^Line 2: VDA RED S is listed twice/);
-  assert.match(bad.errors[1], /^Line 3: Color is empty; Pcs must be/);
-  assert.deepStrictEqual([bad.lines, bad.total], [[], 0]);
-  assert.deepStrictEqual(ft.checkBoxLines([]).errors, ["Add at least one line (style, color, size, pcs)."]);
+function group(style, color, qtys, extra) {
+  const g = ft.emptyGroup();
+  g.style = style; g.color = color;
+  Object.entries(qtys).forEach(([size, qty]) => { g.sizes.find(s => s.size === size).qty = String(qty); });
+  (extra || []).forEach(([size, qty]) => g.sizes.push({ size, qty: String(qty), fixed: false }));
+  return g;
+}
+
+test("size grid: XS S M L XL 2XL 3XL, empty sizes skipped, added sizes, pcs per box", () => {
+  assert.deepStrictEqual(ft.emptyGroup().sizes.map(s => s.size), ["XS", "S", "M", "L", "XL", "2XL", "3XL"]);
+  const r = ft.checkGrid([group(" vdaw-045 ", "pink", { XS: 1, S: 2, M: 3, L: 2, XL: 1, "2XL": 1, "3XL": 2 }, [["4xl", 1]])]);
+  assert.deepStrictEqual(r.errors, []);
+  assert.deepStrictEqual(r.lines.map(l => `${l.style} ${l.color} ${l.size} ${l.qty}`), [
+    "VDAW-045 PINK XS 1", "VDAW-045 PINK S 2", "VDAW-045 PINK M 3", "VDAW-045 PINK L 2", "VDAW-045 PINK XL 1",
+    "VDAW-045 PINK 2XL 1", "VDAW-045 PINK 3XL 2", "VDAW-045 PINK 4XL 1"]);
+  assert.strictEqual(r.perBox, 13);
+  assert.strictEqual(ft.batchSummary(r.perBox, 10), "13 pcs per box · 10 boxes · total 130 pcs");
+  assert.strictEqual(ft.batchSummary(6, 1), "6 pcs per box · 1 box · total 6 pcs");
+  assert.strictEqual(ft.savedText({ count: 10, pieces_per_box: 13, total: 130 }), "10 boxes saved · 13 pcs each · 130 total");
+  assert.strictEqual(ft.gridPcs([group("A", "B", { S: 2, M: "x" }), group("C", "D", { L: "4" })]), 6);
+});
+
+test("size grid: mixed boxes and every error, nothing guessed", () => {
+  const mixed = ft.checkGrid([group("VDA", "BLACK", { M: 6 }), group("EHX", "BLUE", { S: 2, L: 2 })]);
+  assert.deepStrictEqual([mixed.errors, mixed.perBox, mixed.lines.length], [[], 10, 3]);
+  const errs = groups => ft.checkGrid(groups).errors;
+  assert.deepStrictEqual(errs([ft.emptyGroup()]), ["Style 1: Style is empty; Color is empty; enter the pcs of at least one size."]);
+  assert.deepStrictEqual(errs([group("VDA", "", { M: 2 })]), ["VDA: Color is empty."]);
+  assert.deepStrictEqual(errs([group("VDA", "RED", {})]), ["VDA RED: enter the pcs of at least one size."]);
+  assert.match(errs([group("VDA", "RED", { M: 0 })])[0], /^VDA RED M: Pcs must be a whole number/);
+  assert.match(errs([group("VDA", "RED", { M: "2.5" })])[0], /^VDA RED M: Pcs must be/);
+  assert.match(errs([group("VDA", "RED", {}, [["", 3]])])[0], /^VDA RED \(no size\): Size is empty/);
+  assert.match(errs([group("VDA", "RED", { M: 2 }), group("vda", "red", { M: 1 })])[0], /VDA RED M is entered twice/);
+  assert.deepStrictEqual(errs([group("VDA", "RED", { M: 2 }), ft.emptyGroup()]), []);        // empty extra group ignored
+});
+
+test("same as last box: saved lines back into the grid", () => {
+  const groups = ft.linesToGroups([{ style: "VDA", color: "RED", size: "M", qty: 3 }, { style: "VDA", color: "RED", size: "4XL", qty: 1 },
+                                   { style: "EHX", color: "BLUE", size: "S", qty: 2 }]);
+  assert.strictEqual(groups.length, 2);
+  assert.strictEqual(groups[0].sizes.find(s => s.size === "M").qty, "3");
+  assert.deepStrictEqual(groups[0].sizes.at(-1), { size: "4XL", qty: "1", fixed: false });
+  assert.deepStrictEqual(ft.checkGrid(groups).lines.map(l => l.size), ["M", "4XL", "S"]);
+  assert.deepStrictEqual(ft.linesToGroups(null).length, 1);
 });
 
 test("camera accept rules: only Alexander labels of the right kind", () => {

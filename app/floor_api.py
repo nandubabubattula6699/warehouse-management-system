@@ -6,7 +6,8 @@ Every change is recorded with the logged-in user's name and the time (box events
 
   GET  /floor                        the floor app (not logged in -> /login?next=/floor)
   GET  /floor/manifest.webmanifest   "Add to Home Screen": opens /floor full screen (standalone)
-  POST /api/floor/add-box            a BLANK box + its lines -> WAITING, FILLED event (no stock movement yet)
+  POST /api/floor/add-box            1-100 BLANK boxes + the same lines -> each WAITING with a FILLED event, all or
+                                     nothing (no stock movement yet)
   GET  /api/floor/spot?code=         Map step 1: an active storage spot and what is there now (read only)
   POST /api/floor/map/preview        WAITING boxes -> a spot: what would happen (changes nothing)
   POST /api/floor/map/apply          exactly the previewed boxes: STOCK_IN into the spot's rows, boxes IN_STOCK there,
@@ -97,7 +98,9 @@ class AddBoxLine(BaseModel):
 
 
 class AddBoxPayload(BaseModel):
-    code: str = Field(..., max_length=200)
+    """codes: the scanned blank labels (the same contents go into every box). code: one box (older form)."""
+    codes: List[str] = Field(default_factory=list, max_length=100)
+    code: Optional[str] = Field(None, max_length=200)
     lines: List[AddBoxLine] = Field(default_factory=list, max_length=50)
 
 
@@ -111,9 +114,10 @@ class FloorMapPayload(BaseModel):
 @router.post("/api/floor/add-box")
 def floor_add_box(payload: AddBoxPayload, db: Session = Depends(get_db),
                   user: WarehouseUser = Depends(require_floor_worker)):
-    from app.boxes import fill_blank_box
+    from app.boxes import fill_blank_boxes
     lines = [ln.model_dump() for ln in payload.lines]
-    return {"status": "ok", **_commit(db, lambda: fill_blank_box(db, payload.code, lines, user.id), "box")}
+    codes = list(payload.codes) + ([payload.code] if payload.code else [])
+    return {"status": "ok", **_commit(db, lambda: fill_blank_boxes(db, codes, lines, user.id), "box")}
 
 
 @router.get("/api/floor/spot", dependencies=[Depends(require_floor_worker)])

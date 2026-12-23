@@ -378,3 +378,124 @@ def test_dashboard_shows_waiting_to_be_mapped_next_to_total_stock(staff):
     assert 0 < i < j and "Waiting to be mapped" in html and "/static/app.js?v=37.2" in html
     stats = staff.get("/api/stats").json()
     assert (stats["waiting_boxes"], stats["waiting_pieces"]) == (0, 0)
+
+
+# ================================================================================================ batch fill
+GRID = ["XS", "S", "M", "L", "XL", "2XL", "3XL"]
+
+
+def fill_many(client, codes, lines):
+    return client.post("/api/floor/add-box", json={"codes": codes, "lines": [
+        {"style": s, "color": c, "size": z, "qty": q} for s, c, z, q in lines]})
+
+
+def test_batch_of_10_with_the_size_grid_same_contents_in_every_box(staff, manager, db, spots):
+    p2(db, "VDA", 20)
+    codes = blanks(manager, 10)
+    grid = [("VDAW-045", "PINK", size, qty) for size, qty in zip(GRID, (1, 2, 3, 3, 2, 1, 1))]   # 13 pcs per box
+    before, n_lines = stock(db), db.query(BoxLine).count()
+    r = fill_many(staff, [c.lower() for c in codes], grid)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["count"], out["pieces_per_box"], out["total"], out["codes"]) == (10, 13, 130, codes)
+    staff_id = user_id(db, "stafftest")
+    expected = [(s, c, z, q, None) for s, c, z, q in grid]
+    for code in codes:
+        b = box(db, code)
+        assert (b.state, b.location_id, b.updated_by) == ("WAITING", None, staff_id)
+        assert lines_of(db, code) == expected                          # identical lines in every box
+        assert events(db, code) == [("BLANK_CREATED", user_id(db, "mgrtest")), ("FILLED", staff_id)]
+    notes = [e.note for e in db.query(BoxEvent).filter(BoxEvent.event == "FILLED")]
+    assert len(notes) == 10 and all(n.startswith("Filled (13 pcs, 1 of 10 filled together): VDAW-045 PINK") for n in notes)
+    assert db.query(BoxLine).count() == n_lines + 70
+    assert stock(db) == before                                         # not stock until mapped
+    stats = staff.get("/api/stats").json()
+    assert (stats["waiting_boxes"], stats["waiting_pieces"], stats["total_units"]) == (10, 130, 20)
+
+
+def test_batch_with_mixed_lines(staff, manager, db, spots):
+    codes = blanks(manager, 3)
+    lines = [("VDA", "BLACK", "M", 6), ("VDA", "BLACK", "L", 2), ("EHX", "BLUE", "S", 4)]
+    out = fill_many(staff, codes, lines).json()
+    assert (out["count"], out["pieces_per_box"], out["total"], out["summary"]["mixed"]) == (3, 12, 36, True)
+    for code in codes:
+        assert lines_of(db, code) == [(s, c, z, q, None) for s, c, z, q in lines]
+
+
+@pytest.mark.parametrize("bad", ["void", "filled", "in_stock", "unknown", "twice", "not_a_label"])
+def test_one_bad_label_in_a_batch_saves_nothing_and_names_it(staff, manager, db, spots, bad):
+    a = p2(db, "VDA", 20)
+    [shelf] = labelled(manager, a, 8)
+    good = blanks(manager, 9)
+    spare, filled_one = blanks(manager, 2)
+    filled(staff, filled_one, ("VDA", "RED", "S", 1))
+    manager.post("/api/boxes/void", json={"codes": [spare], "reason": "torn"})
+    culprit, status, words = {
+        "void": (spare, 409, "a voided label"),
+        "filled": (filled_one, 409, "already filled"),
+        "in_stock": (shelf, 409, f"already in stock at {HERE}"),
+        "unknown": ("LPN99999999", 404, "Not in the system"),
+        "twice": (good[3], 400, "Scanned twice"),
+        "not_a_label": ("R3-S5-L2", 400, "Not an Alexander box label"),
+    }[bad]
+    codes = good[:5] + [culprit] + good[5:]
+    before, n_events, n_lines = stock(db), db.query(BoxEvent).count(), db.query(BoxLine).count()
+    r = fill_many(staff, codes, [("VDB", "BLUE", "M", 9)])
+    assert r.status_code == status, r.text
+    d = r.json()["detail"]
+    assert culprit in d and words in d and "Nothing was saved" in d, d
+    db.expire_all()
+    assert {box(db, c).state for c in good} == {"BLANK"}
+    assert stock(db) == before and db.query(BoxEvent).count() == n_events and db.query(BoxLine).count() == n_lines
+
+
+def test_batch_needs_a_label_and_good_contents(staff, manager, db, spots):
+    codes = blanks(manager, 2)
+    r = fill_many(staff, [], [("VDA", "RED", "S", 1)])
+    assert r.status_code == 400 and "at least one blank box label" in r.json()["detail"]
+    r = fill_many(staff, codes, [("VDA", "RED", "S", 1), ("VDA", "", "M", 0)])
+    assert r.status_code == 400 and "Line 2" in r.json()["detail"]
+    assert {box(db, c).state for c in codes} == {"BLANK"}
+
+
+def test_batch_concurrency_a_box_filled_meanwhile_refuses_the_whole_batch(staff, manager, db, spots):
+    """Worker A is saving box 5; worker B's batch of 10 (with box 5) waits for A, then is refused as a whole."""
+    codes = blanks(manager, 10)
+    a_session = SessionLocal()
+    result = {}
+    try:
+        a_session.query(Box).filter(Box.code == codes[4]).with_for_update().one()
+        t = threading.Thread(target=lambda: result.setdefault("r", fill_many(staff, codes, [("VDB", "BLUE", "M", 9)])))
+        t.start()
+        time.sleep(0.8)
+        assert t.is_alive(), "B must wait for A's lock"
+        fill_blank_box(a_session, codes[4], [{"style": "VDA", "color": "RED", "size": "S", "qty": 3}],
+                       user_id(a_session, "mgrtest"))
+        a_session.commit()
+        t.join(timeout=15)
+        assert not t.is_alive()
+    finally:
+        a_session.close()
+    r = result["r"]
+    assert r.status_code == 409 and codes[4] in r.json()["detail"] and "already filled" in r.json()["detail"]
+    assert lines_of(db, codes[4]) == [("VDA", "RED", "S", 3, None)]
+    assert {box(db, c).state for c in codes if c != codes[4]} == {"BLANK"}
+
+
+def test_map_many_boxes_in_one_confirm_totals_match(staff, manager, db, spots):
+    codes = blanks(manager, 10)
+    grid = [("VDE", "GREY", size, qty) for size, qty in zip(GRID, (1, 1, 2, 2, 1, 1, 1))]        # 9 pcs per box
+    assert fill_many(staff, codes, grid).status_code == 200
+    units = total_units(staff)
+    plan = map_preview(staff, HERE, codes)
+    assert plan["can_apply"] and plan["pieces_added"] == 90 and len(plan["boxes"]) == 10
+    r = map_apply(staff, HERE, codes, plan)
+    assert r.status_code == 200 and (r.json()["boxes_mapped"], r.json()["pieces_added"]) == (10, 90), r.text
+    db.expire_all()
+    rows = db.query(InventoryItem).filter(InventoryItem.style == "VDE").order_by(InventoryItem.id).all()
+    assert [(i.size, i.quantity) for i in rows] == [(s, q * 10) for _, _, s, q in grid]      # one row per size
+    assert total_units(staff) == units + 90
+    assert sum(m.change_amount for m in db.query(StockMovement)) == 90
+    assert {box(db, c).state for c in codes} == {"IN_STOCK"}
+    stats = staff.get("/api/stats").json()
+    assert (stats["waiting_boxes"], stats["waiting_pieces"]) == (0, 0)
