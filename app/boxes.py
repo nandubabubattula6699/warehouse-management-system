@@ -7,6 +7,9 @@ This file (PR C) covers:
     no stock movement: the pieces are already on the shelf. Each box gets a LABELLED event with the user.
   - Print labels: the first print is LABEL_PRINTED; any later print is a REPRINT and needs a reason.
   - Lookup by box number (any logged-in user, read only).
+  - Blank labels (floor app F1, migration 0011, ADMIN or MANAGER): create 1-1000 BLANK boxes (no spot, nothing in them,
+    source PREPRINT) with a BLANK_CREATED event each, then print them like any box label. Spoiled or lost blank labels
+    are VOIDED with a reason (final). Filling a blank (WAITING) and mapping it come with the floor app (F3).
 
 Rules: Part 2 storage spots only (no special spots, no deactivated spots), Allbirds styles refused, nothing deleted.
 The stock rows stay the true quantities. At a spot, the pieces in IN_STOCK boxes can never be more than the row has:
@@ -27,7 +30,8 @@ from app.stock_scan import MAX_QTY, _int, _plan_hash, find_location, location_co
 BOX_CODE_RE = re.compile(r"^LPN[0-9]{8}$")
 MAX_BOXES = 100            # boxes per apply
 MAX_BOX_LINES = 50         # lines per box
-MAX_PRINT = 200            # labels per print
+MAX_PRINT = 1000           # labels per print
+MAX_BLANK = 1000           # blank labels per batch
 EVENTS_SHOWN = 10
 
 
@@ -178,6 +182,12 @@ def _printed(db: Session, box_ids) -> dict:
     done = (db.query(BoxEvent.box_id).filter(BoxEvent.box_id.in_(ids), BoxEvent.event == "LABEL_PRINTED")
             .distinct().all())
     return {b: True for (b,) in done}
+
+
+def blank_view(box: Box) -> dict:
+    """A BLANK box for printing: no lines, no spot, so no queries (1000 labels print fast)."""
+    return {"code": box.code, "state": box.state, "source": box.source, "location": None,
+            "location_description": None, "lines": [], "summary": contents_summary([]), "check": []}
 
 
 def find_box(db: Session, raw: str, for_update: bool = False) -> Box:
@@ -341,6 +351,10 @@ def boxes_for_print(db: Session, raw_codes: list, reason: str, user_id: int) -> 
     if empty:
         raise HTTPException(status_code=409, detail=f"Empty box(es) are never relabelled: {', '.join(empty[:10])}. "
                                                     "Nothing was printed.")
+    void = [c for c in codes if boxes[c].state == "VOID"]
+    if void:
+        raise HTTPException(status_code=409, detail=f"Voided label(s) are never printed again: {', '.join(void[:10])}. "
+                                                    "Nothing was printed.")
     printed = _printed(db, [b.id for b in boxes.values()])
     reprints = [c for c in codes if printed.get(boxes[c].id)]
     reason = (reason or "").strip()[:200]
@@ -354,7 +368,79 @@ def boxes_for_print(db: Session, raw_codes: list, reason: str, user_id: int) -> 
         again = c in reprints
         db.add(BoxEvent(box_id=b.id, event="REPRINTED" if again else "LABEL_PRINTED", created_by=user_id,
                         note=reason if again else None))
-        views.append(box_view(db, b, with_events=False))
+        views.append(blank_view(b) if b.state == "BLANK" else box_view(db, b, with_events=False))
         flags.append(again)
     db.flush()
     return views, flags
+
+
+# ------------------------------------------------------------------------------------------------- blank labels
+def _count(value) -> int:
+    s = str(value if value is not None else "").strip()
+    if not s.isdigit() or not 1 <= int(s) <= MAX_BLANK:
+        raise HTTPException(status_code=400, detail=f"Number of blank labels must be a whole number from 1 to "
+                                                    f"{MAX_BLANK}. Nothing was created.")
+    return int(s)
+
+
+def create_blank_boxes(db: Session, count, note: str, user_id: int) -> dict:
+    """Caller commits. count BLANK boxes (source PREPRINT, no spot, no lines) with a BLANK_CREATED event each. Numbers
+    come from box_number_seq like every box: never reused, but not always consecutive (another screen may take a number
+    at the same moment), so the exact numbers are returned."""
+    n = _count(count)
+    note = (note or "").strip()[:150]
+    numbers = sorted(int(x) for (x,) in db.execute(
+        text("SELECT nextval('box_number_seq') FROM generate_series(1, :n)"), {"n": n}))
+    boxes = [Box(code=f"LPN{x:08d}", number=x, source="PREPRINT", state="BLANK", location_id=None, created_by=user_id)
+             for x in numbers]
+    db.add_all(boxes)
+    db.flush()
+    text_note = "Blank label" + (f": {note}" if note else "")
+    db.add_all([BoxEvent(box_id=b.id, event="BLANK_CREATED", created_by=user_id, note=text_note) for b in boxes])
+    db.flush()
+    codes = [b.code for b in boxes]
+    return {"count": len(codes), "codes": codes, "first": codes[0], "last": codes[-1],
+            "consecutive": numbers[-1] - numbers[0] + 1 == len(numbers)}
+
+
+def unprinted_blanks(db: Session) -> dict:
+    """BLANK boxes whose label was never printed (e.g. the print tab was closed), oldest first, at most MAX_PRINT."""
+    printed = db.query(BoxEvent.box_id).filter(BoxEvent.event == "LABEL_PRINTED")
+    q = db.query(Box.code).filter(Box.state == "BLANK", ~Box.id.in_(printed)).order_by(Box.number)
+    total = q.count()
+    return {"count": total, "codes": [c for (c,) in q.limit(MAX_PRINT)]}
+
+
+def void_blank_boxes(db: Session, raw_codes: list, reason: str, user_id: int) -> dict:
+    """Caller commits. Spoiled or lost blank labels -> VOID (final) with a VOIDED event and the reason. Only BLANK boxes;
+    all or nothing."""
+    reason = (reason or "").strip()[:200]
+    if not reason:
+        raise HTTPException(status_code=400, detail="Voiding needs a reason (e.g. label printed crooked, sheet lost). "
+                                                    "Nothing was changed.")
+    codes = []
+    for raw in raw_codes or []:
+        c = normalize_box_code(raw)
+        if c and c not in codes:
+            codes.append(c)
+    if not codes:
+        raise HTTPException(status_code=400, detail="No box numbers given. Nothing was changed.")
+    if len(codes) > MAX_BLANK:
+        raise HTTPException(status_code=400, detail=f"At most {MAX_BLANK} labels at a time. Nothing was changed.")
+    bad = [c for c in codes if not BOX_CODE_RE.match(c)]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Not box numbers: {', '.join(bad[:10])}. Nothing was changed.")
+    boxes = {b.code: b for b in db.query(Box).filter(Box.code.in_(codes)).order_by(Box.id).with_for_update()}
+    missing = [c for c in codes if c not in boxes]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"Unknown box(es): {', '.join(missing[:10])}. Nothing was changed.")
+    not_blank = [f"{c} ({boxes[c].state})" for c in codes if boxes[c].state != "BLANK"]
+    if not_blank:
+        raise HTTPException(status_code=409, detail=(
+            f"Only blank labels can be voided: {', '.join(not_blank[:10])}. Nothing was changed."))
+    for c in codes:
+        b = boxes[c]
+        b.state, b.updated_at, b.updated_by = "VOID", func.now(), user_id
+        db.add(BoxEvent(box_id=b.id, event="VOIDED", created_by=user_id, note=reason))
+    db.flush()
+    return {"count": len(codes), "codes": codes}

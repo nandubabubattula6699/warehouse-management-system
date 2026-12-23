@@ -60,9 +60,11 @@ def _user_fk(nullable: bool):
 
 class Box(Base):
     """
-    One physical carton (migration 0010): code "LPN" + 8 digits from box_number_seq (LPN10000001 ...).
-    state IN_STOCK / MISSING (both at a location) or EMPTY (final). source SHELF (labelled from shelf stock);
-    RECEIPT is reserved for receiving later. DB guard: never deleted; code / number / source / creator never change.
+    One physical carton (migrations 0010, 0011): code "LPN" + 8 digits from box_number_seq (LPN10000001 ...).
+    state IN_STOCK / MISSING (both at a location) or EMPTY (final). Blank labels (0011): BLANK (printed, nothing in
+    it, no spot) -> WAITING (filled, no spot, not in stock yet) -> IN_STOCK (mapped); BLANK -> VOID (spoiled, final).
+    source SHELF (labelled from shelf stock), PREPRINT (blank label), RECEIPT reserved for receiving later.
+    DB guard: never deleted; code / number / source / creator never change; only the paths above are allowed.
     Boxes are a layer over the stock rows: the rows (inventory_items) stay the true quantities.
     """
     __tablename__ = "boxes"
@@ -83,9 +85,10 @@ class Box(Base):
         UniqueConstraint("number", name="uq_boxes_number"),
         CheckConstraint("number BETWEEN 10000001 AND 99999999", name="ck_boxes_number"),
         CheckConstraint("code = 'LPN' || lpad(number::text, 8, '0')", name="ck_boxes_code"),
-        CheckConstraint("source IN ('SHELF', 'RECEIPT')", name="ck_boxes_source"),
-        CheckConstraint("state IN ('IN_STOCK', 'MISSING', 'EMPTY')", name="ck_boxes_state"),
-        CheckConstraint("state = 'EMPTY' OR location_id IS NOT NULL", name="ck_boxes_location"),
+        CheckConstraint("source IN ('SHELF', 'RECEIPT', 'PREPRINT')", name="ck_boxes_source"),
+        CheckConstraint("state IN ('IN_STOCK', 'MISSING', 'EMPTY', 'BLANK', 'WAITING', 'VOID')", name="ck_boxes_state"),
+        CheckConstraint("(state IN ('IN_STOCK', 'MISSING') AND location_id IS NOT NULL) OR state = 'EMPTY' "
+                        "OR (state IN ('BLANK', 'WAITING', 'VOID') AND location_id IS NULL)", name="ck_boxes_location"),
         CheckConstraint("(updated_at IS NULL) = (updated_by IS NULL)", name="ck_boxes_updated"),
         Index("ix_boxes_location_id", "location_id"),
         Index("ix_boxes_state", "state"),
@@ -127,11 +130,11 @@ class BoxLine(Base):
 
 
 BOX_EVENTS = ("LABELLED", "LABEL_PRINTED", "REPRINTED", "MAPPED", "MOVED", "COUNTED", "FOUND", "MISSING",
-              "CONTENTS_CHANGED", "EMPTIED")
+              "CONTENTS_CHANGED", "EMPTIED", "BLANK_CREATED", "FILLED", "VOIDED")
 
 
 class BoxEvent(Base):
-    """Append-only (DB trigger): every box action, who, when, from / to spot, note. A reprint needs a reason."""
+    """Append-only (DB trigger): every box action, who, when, from / to spot, note. A reprint or void needs a reason."""
     __tablename__ = "box_events"
 
     id = Column(BigInteger, Identity(always=True), primary_key=True)
@@ -146,6 +149,7 @@ class BoxEvent(Base):
     __table_args__ = (
         CheckConstraint("event IN (" + ", ".join(f"'{e}'" for e in BOX_EVENTS) + ")", name="ck_box_events_event"),
         CheckConstraint("event <> 'REPRINTED' OR coalesce(btrim(note), '') <> ''", name="ck_box_events_reprint_reason"),
+        CheckConstraint("event <> 'VOIDED' OR coalesce(btrim(note), '') <> ''", name="ck_box_events_void_reason"),
         Index("ix_box_events_box_id", "box_id"),
         Index("ix_box_events_created_by", "created_by"),
         Index("ix_box_events_from_location_id", "from_location_id"),

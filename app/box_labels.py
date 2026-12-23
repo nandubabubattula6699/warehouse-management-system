@@ -15,6 +15,9 @@ Mixed boxes: "MIXED · n lines", then up to 3 content lines "STYLE COLOR SIZE QT
 little shorter to make room. Bars are whole printer dots (barcode_bar_width, 4+ dots here) with 10-module quiet
 zones left and right. Nothing is cut silently: text that does not fit ends with "+n more" or "…"; the full contents
 are always in Lookup. layout() computes every line and the barcode box; _draw() only paints it (tests use layout()).
+
+Blank labels (state BLANK, printed before the box is filled): the box number in big text and its Code 128, nothing
+else (a reprint adds a small "REPRINT"). layout_blank() / layout_blank_6240().
 """
 import io
 
@@ -167,17 +170,44 @@ def layout(view: dict, reprint: bool = False, width_in: float = WIDTH_IN, height
             "bar_w": bar.width, "bar_bottom": bar_bottom, "bar_top": bar_top}
 
 
+def is_blank(view: dict) -> bool:
+    return view.get("state") == "BLANK"
+
+
+def layout_blank(code: str, reprint: bool = False, width_in: float = WIDTH_IN, height_in: float = HEIGHT_IN) -> dict:
+    """Blank 4 x 2 in label: the number, big and centred, then the barcode down to the bottom margin."""
+    W, H = width_in * inch, height_in * inch
+    inner = W - 2 * MARGIN
+    items = []
+    tag_w = stringWidth("REPRINT", BOLD, 9) + 0.1 * inch if reprint else 0
+    size = fit_size(code, BOLD, inner - 2 * tag_w, start=40, smallest=20)
+    y = H - MARGIN - size * 0.74
+    items.append((code, BOLD, size, W / 2.0, y, "center"))
+    if reprint:
+        items.append(("REPRINT", BOLD, 9, W - MARGIN, H - MARGIN - 9 * 0.74, "right"))
+    bar_top = y - size * 0.28
+    bar_bottom = BOTTOM
+    bw = barcode_bar_width(code, inner)
+    bar = Code128(code, barWidth=bw, barHeight=bar_top - bar_bottom, quiet=False)
+    return {"W": W, "H": H, "items": items, "code": code, "bar_width": bw, "bar_x": (W - bar.width) / 2.0,
+            "bar_w": bar.width, "bar_bottom": bar_bottom, "bar_top": bar_top}
+
+
+def _paint(c, lay: dict):
+    for txt, font, size, x, y, align in lay["items"]:
+        c.setFont(font, size)
+        {"right": c.drawRightString, "center": c.drawCentredString}.get(align, c.drawString)(x, y, txt)
+    bar = Code128(lay["code"], barWidth=lay["bar_width"], barHeight=lay["bar_top"] - lay["bar_bottom"], quiet=False)
+    bar.drawOn(c, lay["bar_x"], lay["bar_bottom"])
+
+
 def _draw(c, view: dict, reprint: bool):
-    lay = layout(view, reprint)
+    lay = layout_blank(view["code"], reprint) if is_blank(view) else layout(view, reprint)
     W, H = lay["W"], lay["H"]
     c.setFillColor(colors.white)
     c.rect(0, 0, W, H, stroke=0, fill=1)
     c.setFillColor(colors.black)
-    for txt, font, size, x, y, align in lay["items"]:
-        c.setFont(font, size)
-        (c.drawRightString if align == "right" else c.drawString)(x, y, txt)
-    bar = Code128(lay["code"], barWidth=lay["bar_width"], barHeight=lay["bar_top"] - lay["bar_bottom"], quiet=False)
-    bar.drawOn(c, lay["bar_x"], lay["bar_bottom"])
+    _paint(c, lay)
 
 
 # ------------------------------------------------------------------------------------------- Avery 6240 (2-5/8 x 1 in)
@@ -271,15 +301,27 @@ def layout_6240(view: dict, reprint: bool = False) -> dict:
             "bar_w": bar.width, "bar_bottom": bar_bottom, "bar_top": bar_top}
 
 
+def layout_blank_6240(code: str, reprint: bool = False) -> dict:
+    """Blank Avery 6240 label: the number (bold, centred) and a taller barcode (same bar width as the box labels)."""
+    from app.label_sheets import AVERY_6240
+    W, H = AVERY_6240.label_w, AVERY_6240.label_h
+    size = 14.0
+    y = H - S_PAD_TOP - size * 0.72
+    items = [(code, BOLD, size, W / 2.0, y, "center")]
+    if reprint:
+        items.append(("REPRINT", BOLD, 6.0, W - S_PAD_X, y, "right"))
+    bar = Code128(code, barWidth=S_BAR_WIDTH, barHeight=S_BAR_HEIGHT, quiet=False)
+    bar_top = y - size * 0.3
+    bar_bottom = max(S_BAR_BOTTOM_MIN, 0.08 * inch)
+    return {"W": W, "H": H, "items": items, "code": code, "bar_width": S_BAR_WIDTH, "bar_x": (W - bar.width) / 2.0,
+            "bar_w": bar.width, "bar_bottom": bar_bottom, "bar_top": bar_top}
+
+
 def _draw_6240(c, item, W, H):
     view, reprint = item
-    lay = layout_6240(view, reprint)
+    lay = layout_blank_6240(view["code"], reprint) if is_blank(view) else layout_6240(view, reprint)
     c.setFillColor(colors.black)
-    for txt, font, size, x, y, align in lay["items"]:
-        c.setFont(font, size)
-        {"right": c.drawRightString, "center": c.drawCentredString}.get(align, c.drawString)(x, y, txt)
-    bar = Code128(lay["code"], barWidth=lay["bar_width"], barHeight=lay["bar_top"] - lay["bar_bottom"], quiet=False)
-    bar.drawOn(c, lay["bar_x"], lay["bar_bottom"])
+    _paint(c, lay)
 
 
 BOX_LABEL_SIZES = ("4x2", "6240")

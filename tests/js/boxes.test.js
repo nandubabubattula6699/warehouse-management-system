@@ -34,3 +34,21 @@ test("mixed box from typed pieces: whole numbers, never more than free", () => {
   assert.match(bx.mixedBox(rows, { 2: "7" }, free).error, /only 6 pcs/);
   for (const bad of ["0", "-1", "2.5", "abc"]) assert.match(bx.mixedBox(rows, { 1: bad }, free).error, /whole pieces/, bad);
 });
+
+test("blank labels by number: single codes, ranges, links refused, duplicates once", () => {
+  assert.deepStrictEqual(bx.expandBoxCodes("lpn10000001, LPN10000003..LPN10000005;LPN10000001"),
+    { codes: ["LPN10000001", "LPN10000003", "LPN10000004", "LPN10000005"] });
+  assert.deepStrictEqual(bx.expandBoxCodes("LPN10000008-LPN10000009").codes, ["LPN10000008", "LPN10000009"]);
+  assert.match(bx.expandBoxCodes("LPN10000005..LPN10000001").error, /low to high/);
+  assert.match(bx.expandBoxCodes("R91-S1-L1").error, /not a box number/);
+  assert.match(bx.expandBoxCodes("LPN1000001").error, /not a box number/);
+  assert.match(bx.expandBoxCodes("  ").error, /at least one/);
+  assert.match(bx.expandBoxCodes("LPN10000001..LPN10001001").error, /At most 1000/);
+  assert.strictEqual(bx.expandBoxCodes("LPN10000001..LPN10001000").codes.length, 1000);
+});
+
+test("exact numbers are shown as runs, gaps visible", () => {
+  assert.strictEqual(bx.numberRuns(["LPN10000003", "LPN10000001", "LPN10000002", "LPN10000009"]),
+    "LPN10000001–LPN10000003, LPN10000009");
+  assert.strictEqual(bx.numberRuns(["LPN10000001"]), "LPN10000001");
+});

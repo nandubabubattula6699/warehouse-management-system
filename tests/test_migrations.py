@@ -22,7 +22,7 @@ from tests.conftest import ROOT, TEST_DB_URL, _ensure_database_exists
 MIGR_DB_URL = urlunsplit(urlsplit(TEST_DB_URL)._replace(path="/warehouse_migrations_test"))
 assert urlsplit(MIGR_DB_URL).path.endswith("_test")  # same local *_test safety rule as conftest
 
-HEAD = "0010"
+HEAD = "0011"
 
 
 def test_models_match_migrated_schema():
@@ -416,7 +416,7 @@ def test_0010_adds_box_tables_without_changing_any_row(migr_engine):
     before, line_before = _all_rows(migr_engine), _line_snapshot(migr_engine)
 
     _alembic("upgrade", "0010")
-    assert "0010 (head)" in _alembic("current").stdout
+    assert _alembic("current").stdout.split()[0] == "0010"
     assert _all_rows(migr_engine) == before and _line_snapshot(migr_engine) == line_before
     with migr_engine.connect() as conn:
         for t in ("boxes", "box_lines", "box_events"):
@@ -500,4 +500,145 @@ def test_0010_database_rules_for_boxes(migr_engine):
     # Downgrade refuses while any box is recorded.
     r = _alembic("downgrade", "0004a", ok=False)
     assert r.returncode != 0 and "Downgrade 0010 refused" in r.stderr
-    assert "0010 (head)" in _alembic("current").stdout
+    assert _alembic("current").stdout.split()[0] == "0010"
+
+
+# ---------------------------------------------------------------- 0011: blank box labels (add-only)
+
+BOX_TABLES = ("boxes", "box_lines", "box_events")
+
+
+def _box_rows(eng):
+    with eng.connect() as conn:
+        return [conn.execute(text(f"SELECT * FROM {t} ORDER BY 1")).fetchall() for t in BOX_TABLES]
+
+
+def _to_0010_with_boxes(eng):
+    """0004a data, then 0010 with boxes in every 0010 state (IN_STOCK with a line, MISSING, EMPTY)."""
+    _alembic("upgrade", "0004a")
+    with eng.begin() as conn:
+        _seed_0004a(conn)
+    _alembic("upgrade", "0010")
+    with eng.begin() as conn:
+        a = _box(conn, 10000001)
+        conn.execute(text("INSERT INTO box_lines (box_id, line_no, item_id, style, color, size, qty, created_by) "
+                          "VALUES (:b, 1, (SELECT min(id) FROM inventory_items WHERE warehouse_part = 'PART_2'), "
+                          "'VDBP-039', 'CAMO', 'OS', 24, 1)"), {"b": a})
+        conn.execute(text("INSERT INTO box_events (box_id, event, created_by) VALUES (:b, 'LABELLED', 1)"), {"b": a})
+        _box(conn, 10000002)
+        _box(conn, 10000003)
+        conn.execute(text("UPDATE boxes SET state = 'MISSING' WHERE number = 10000002"))
+        conn.execute(text("UPDATE boxes SET state = 'EMPTY', location_id = NULL WHERE number = 10000003"))
+
+
+def test_0011_changes_no_row_and_round_trips(migr_engine):
+    """0010 -> 0011 -> 0010 -> 0011: every inventory, history, user, location and box row identical each time."""
+    _to_0010_with_boxes(migr_engine)
+    before, boxes_before, line_before = _all_rows(migr_engine), _box_rows(migr_engine), _line_snapshot(migr_engine)
+    for step in ("0011", "0010", "head"):
+        (_alembic("upgrade", step) if step != "0010" else _alembic("downgrade", step))
+        assert _all_rows(migr_engine) == before, step
+        assert _box_rows(migr_engine) == boxes_before, step
+        assert _line_snapshot(migr_engine) == line_before, step
+        if step == "0010":     # 0010's rules are back exactly: no blank boxes, no new events, old guard
+            _refused(migr_engine, "INSERT INTO boxes (code, number, source, state, created_by) "
+                                  "VALUES ('LPN10000009', 10000009, 'PREPRINT', 'BLANK', 1)", "ck_boxes")
+            with migr_engine.connect() as conn:
+                assert conn.execute(text("SELECT count(*) FROM pg_proc WHERE proname IN "
+                                         "('box_lines_insert_guard', 'boxes_waiting_has_lines')")).scalar() == 0
+    assert "0011 (head)" in _alembic("current").stdout
+
+
+def _blank(conn, number, source="PREPRINT", state="BLANK", loc=None):
+    return conn.execute(text(
+        "INSERT INTO boxes (code, number, source, state, location_id, created_by) VALUES (:c, :n, :src, :s, :l, 1) "
+        "RETURNING id"), {"c": f"LPN{number:08d}", "n": number, "src": source, "s": state, "l": loc}).scalar()
+
+
+def _line_sql(box_number):
+    return ("INSERT INTO box_lines (box_id, line_no, style, color, size, qty, created_by) "
+            f"VALUES ((SELECT id FROM boxes WHERE number = {box_number}), "
+            f"(SELECT coalesce(max(line_no), 0) + 1 FROM box_lines WHERE box_id = "
+            f"(SELECT id FROM boxes WHERE number = {box_number})), 'VDX-1', 'BLACK', 'M', 6, 1)")
+
+
+def test_0011_database_rules_for_blank_boxes(migr_engine):
+    _to_0010_with_boxes(migr_engine)
+    _alembic("upgrade", "0011")
+    with migr_engine.begin() as conn:
+        for n in range(10000011, 10000016):
+            _blank(conn, n)
+        conn.execute(text("INSERT INTO box_events (box_id, event, note, created_by) "
+                          "SELECT id, 'BLANK_CREATED', 'Blank label', 1 FROM boxes WHERE state = 'BLANK'"))
+        loc = conn.execute(text("SELECT min(id) FROM locations")).scalar()
+
+    # A new box starts BLANK (source PREPRINT, and only it) or IN_STOCK; a blank has no spot.
+    _refused(migr_engine, "INSERT INTO boxes (code, number, source, state, created_by) "
+                          "VALUES ('LPN10000020', 10000020, 'SHELF', 'BLANK', 1)", "PREPRINT")
+    _refused(migr_engine, "INSERT INTO boxes (code, number, source, state, location_id, created_by) "
+                          "VALUES ('LPN10000020', 10000020, 'PREPRINT', 'IN_STOCK', :l, 1)", "PREPRINT", l=loc)
+    for state in ("WAITING", "VOID", "MISSING", "EMPTY"):
+        _refused(migr_engine, "INSERT INTO boxes (code, number, source, state, location_id, created_by) "
+                              "VALUES ('LPN10000020', 10000020, 'SHELF', :s, :l, 1)", "starts BLANK", s=state, l=loc)
+    _refused(migr_engine, "INSERT INTO boxes (code, number, source, state, location_id, created_by) "
+                          "VALUES ('LPN10000020', 10000020, 'PREPRINT', 'BLANK', :l, 1)", "ck_boxes_location", l=loc)
+
+    # BLANK: no lines; only -> WAITING (with lines, checked at commit) or -> VOID. Never straight to a spot.
+    _refused(migr_engine, _line_sql(10000011), "can only be added")
+    _refused(migr_engine, "UPDATE boxes SET state = 'IN_STOCK', location_id = :l WHERE number = 10000011",
+             "can only be filled", l=loc)
+    _refused(migr_engine, "UPDATE boxes SET state = 'MISSING', location_id = :l WHERE number = 10000011",
+             "can only be filled", l=loc)
+    _refused(migr_engine, "UPDATE boxes SET state = 'WAITING' WHERE number = 10000011", "has no lines")
+    _refused(migr_engine, "UPDATE boxes SET state = 'WAITING', location_id = :l WHERE number = 10000011",
+             "ck_boxes_location", l=loc)
+    with migr_engine.begin() as conn:        # filled: state first, then its lines, in one transaction
+        conn.execute(text("UPDATE boxes SET state = 'WAITING', updated_at = now(), updated_by = 1 "
+                          "WHERE number = 10000011"))
+        conn.execute(text(_line_sql(10000011)))
+        conn.execute(text("INSERT INTO box_events (box_id, event, created_by) "
+                          "SELECT id, 'FILLED', 1 FROM boxes WHERE number = 10000011"))
+
+    # WAITING: only -> IN_STOCK at a spot. Never back to BLANK, never MISSING / EMPTY / VOID.
+    for state, loc_sql, match in (("BLANK", "NULL", "can only be mapped"), ("VOID", "NULL", "can only be mapped"),
+                                  ("EMPTY", "NULL", "can only be mapped"), ("MISSING", ":l", "can only be mapped"),
+                                  ("IN_STOCK", "NULL", "ck_boxes_location")):
+        _refused(migr_engine, f"UPDATE boxes SET state = '{state}', location_id = {loc_sql} WHERE number = 10000011",
+                 match, l=loc)
+    with migr_engine.begin() as conn:
+        conn.execute(text("UPDATE boxes SET state = 'IN_STOCK', location_id = :l WHERE number = 10000011"), {"l": loc})
+        conn.execute(text(_line_sql(10000011)))          # a box in stock can get lines, as before
+
+    # Nothing goes back to BLANK / WAITING / VOID except from BLANK.
+    for state in ("BLANK", "WAITING", "VOID"):
+        _refused(migr_engine, f"UPDATE boxes SET state = '{state}', location_id = NULL WHERE number = 10000011",
+                 "only a BLANK box")
+        _refused(migr_engine, f"UPDATE boxes SET state = '{state}', location_id = NULL WHERE number = 10000002",
+                 "only a BLANK box")
+
+    # VOID: from BLANK, with a reason; final.
+    _refused(migr_engine, "INSERT INTO box_events (box_id, event, created_by) "
+                          "SELECT id, 'VOIDED', 1 FROM boxes WHERE number = 10000012", "ck_box_events_void_reason")
+    with migr_engine.begin() as conn:
+        conn.execute(text("UPDATE boxes SET state = 'VOID' WHERE number = 10000012"))
+        conn.execute(text("INSERT INTO box_events (box_id, event, note, created_by) "
+                          "SELECT id, 'VOIDED', 'printed crooked', 1 FROM boxes WHERE number = 10000012"))
+    for state in ("BLANK", "WAITING", "IN_STOCK"):
+        _refused(migr_engine, f"UPDATE boxes SET state = '{state}' WHERE number = 10000012", "VOID")
+    _refused(migr_engine, _line_sql(10000012), "can only be added")
+    _refused(migr_engine, _line_sql(10000003), "can only be added")            # EMPTY box: no new lines either
+
+    # 0010's rules still hold.
+    _refused(migr_engine, "DELETE FROM boxes WHERE number = 10000013", "never deleted")
+    _refused(migr_engine, "UPDATE boxes SET source = 'SHELF' WHERE number = 10000013", "never change")
+    _refused(migr_engine, "UPDATE boxes SET state = 'IN_STOCK', location_id = :l WHERE number = 10000003", "EMPTY",
+             l=loc)
+    _refused(migr_engine, "DELETE FROM box_events", "append-only")
+    with migr_engine.begin() as conn:                  # IN_STOCK <-> MISSING and -> EMPTY unchanged
+        conn.execute(text("UPDATE boxes SET state = 'MISSING' WHERE number = 10000001"))
+        conn.execute(text("UPDATE boxes SET state = 'IN_STOCK' WHERE number = 10000001"))
+
+    # Downgrade refuses while blank labels are recorded.
+    r = _alembic("downgrade", "0010", ok=False)
+    assert r.returncode != 0 and "Downgrade 0011 refused" in r.stderr
+    assert "0011 (head)" in _alembic("current").stdout
