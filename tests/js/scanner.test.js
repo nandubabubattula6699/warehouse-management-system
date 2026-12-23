@@ -62,3 +62,14 @@ test("scan box is the centre 80% x 50%", () => {
 test("the scanner loads only from this app's vendor folder", () => {
   assert.strictEqual(sc.SCANNER_VENDOR, "/static/vendor/zxing-wasm-3.1.8/");
 });
+
+test("handheld repeat guard: same code in view reported once, again after it was out of view, others at once", () => {
+  const sc = require("../../app/static/scanner.js");
+  const seen = sc.makeRepeatGuard(2500);
+  assert.strictEqual(seen("A", 0), true);
+  assert.strictEqual(seen("A", 1000), false);
+  assert.strictEqual(seen("A", 3000), false);       // still in view: each sighting extends the quiet time
+  assert.strictEqual(seen("B", 3100), true);
+  assert.strictEqual(seen("A", 3200), true);        // a different code came in between
+  assert.strictEqual(seen("A", 9000), true);        // out of view for longer than 2.5 s
+});

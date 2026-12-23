@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Alexander Floor</title>
+  <link rel="manifest" href="/floor/manifest.webmanifest">
+  <meta name="theme-color" content="#111827">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Floor">
+  <link rel="apple-touch-icon" href="/static/floor-apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="/static/floor-icon-192.png">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background: #111827; -webkit-tap-highlight-color: transparent; }
+    .tap { min-height: 52px; }
+    .safe-top { padding-top: max(0.75rem, env(safe-area-inset-top)); }
+    .safe-bottom { padding-bottom: max(1rem, env(safe-area-inset-bottom)); }
+  </style>
+</head>
+<body class="text-slate-100 min-h-screen font-sans antialiased">
+  <main id="home" class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-5 min-h-screen">
+    <div class="flex items-center justify-between text-xs text-slate-400">
+      <span class="font-black tracking-widest text-orange-400 uppercase">Alexander Floor</span>
+      <span id="userName"></span>
+    </div>
+
+    <!-- Search: style, box or spot. A Bluetooth trigger scanner types here (fast text + Enter = a scan). -->
+    <form id="searchForm" class="relative" autocomplete="off" role="search">
+      <input id="searchInput" type="search" enterkeyhint="search" autocapitalize="characters" spellcheck="false"
+             placeholder="Search style, box, spot" aria-label="Search style, box, spot"
+             class="tap w-full bg-slate-800 border border-slate-700 focus:border-orange-500 focus:outline-none rounded-2xl pl-4 pr-16 text-lg font-semibold uppercase placeholder:normal-case placeholder:font-normal placeholder:text-slate-400 text-white">
+      <button id="searchScanBtn" type="button" aria-label="Scan into search"
+              class="absolute right-1 top-1 bottom-1 w-14 rounded-xl bg-slate-700 hover:bg-slate-600 flex items-center justify-center text-orange-400">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/>
+          <path d="M7 8v8M10 8v8M13 8v8M16 8v8"/>
+        </svg>
+      </button>
+    </form>
+
+    <!-- Results of a search (or a Bluetooth scan) on the home screen. -->
+    <section id="results" class="space-y-3" style="display:none"></section>
+
+    <!-- The big universal scanner. -->
+    <button id="scannerBtn" type="button"
+            class="w-full rounded-3xl bg-black border-2 border-orange-500 active:bg-slate-900 py-10 flex flex-col items-center justify-center gap-3 shadow-xl shadow-orange-900/20">
+      <svg width="72" height="48" viewBox="0 0 36 24" fill="currentColor" class="text-orange-500" aria-hidden="true">
+        <rect x="0" y="0" width="2" height="24"/><rect x="3.5" y="0" width="1" height="24"/><rect x="6" y="0" width="3" height="24"/>
+        <rect x="10.5" y="0" width="1" height="24"/><rect x="13" y="0" width="2" height="24"/><rect x="16.5" y="0" width="1" height="24"/>
+        <rect x="19" y="0" width="3" height="24"/><rect x="23.5" y="0" width="1" height="24"/><rect x="26" y="0" width="2" height="24"/>
+        <rect x="29.5" y="0" width="1" height="24"/><rect x="32" y="0" width="1.5" height="24"/><rect x="35" y="0" width="1" height="24"/>
+      </svg>
+      <span class="text-3xl font-black tracking-[0.3em] text-white">SCANNER</span>
+      <span class="text-xs text-slate-400">Spots, boxes and styles. Scanning changes nothing.</span>
+    </button>
+
+    <nav class="grid grid-cols-2 gap-3" aria-label="Tasks">
+      <button id="addBoxBtn" type="button" data-soon="F3"
+              class="floor-task tap col-span-2 rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black">+ Add box</button>
+      <a id="mapBtn" href="/stock-scan?mode=map" data-supervisor="1"
+         class="floor-task tap rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black flex items-center justify-center">Map</a>
+      <button id="takeOutBtn" type="button" data-soon="F4"
+              class="floor-task tap rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black">Take out</button>
+      <a id="recountBtn" href="/stock-scan?mode=count" data-supervisor="1"
+         class="floor-task tap rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black flex items-center justify-center">Recount</a>
+      <a id="moveBtn" href="/move" data-supervisor="1"
+         class="floor-task tap rounded-2xl bg-slate-800 border border-slate-700 text-lg font-black flex items-center justify-center">Move</a>
+    </nav>
+    <div id="taskNote" class="text-sm text-amber-300 text-center min-h-[1.25rem]"></div>
+  </main>
+
+  <script src="/static/scanner.js?v=4"></script>
+  <script src="/static/floor.js?v=1"></script>
+</body>
+</html>

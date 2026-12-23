@@ -160,6 +160,8 @@ if ALLOWED_ORIGINS:
 
 from app.boxes_api import router as boxes_router  # noqa: E402  (Boxes / LPN: /boxes, /api/boxes/...)
 app.include_router(boxes_router)
+from app.floor_api import router as floor_router  # noqa: E402  (Floor app: /floor)
+app.include_router(floor_router)
 
 
 @app.get("/api/health")

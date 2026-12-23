@@ -37,14 +37,31 @@ def _page_code(page):
     return "\n".join(parts)
 
 
+def _without_strings(code):
+    """Text inside '...' and "..." is not code; of a `template` only the ${...} parts are."""
+    code = re.sub(r"`([^`]*)`", lambda m: " " + " ; ".join(re.findall(r"\$\{([^}]*)\}", m.group(1))) + " ", code)
+    return re.sub(r"'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"", '""', code)
+
+
+def _parameters(code):
+    """Names a function receives: (a, b) => / a => / function f(a, b) (callbacks such as resolve, reject)."""
+    names = set(re.findall(r"([A-Za-z_$][\w$]*)\s*=>", code))
+    for group in re.findall(r"\(([^()]*)\)\s*=>", code) + re.findall(r"function\*?\s*[\w$]*\s*\(([^()]*)\)", code):
+        names |= set(re.findall(r"(?:^|,)\s*\.{0,3}([A-Za-z_$][\w$]*)", group))
+    return names
+
+
 def _undefined_calls(code):
+    guarded = set(re.findall(r"typeof ([A-Za-z_$][\w$]*) === ['\"]function", code))  # optional: only on some pages
+    code = _without_strings(code)
     called = set(re.findall(r"(?<![\w$.\-])([A-Za-z_$][\w$]*)\(", code))
     defined = set(re.findall(r"\b(?:function\*?|const|let|var|class)\s+([A-Za-z_$][\w$]*)", code))
-    guarded = set(re.findall(r"typeof ([A-Za-z_$][\w$]*) === ['\"]function", code))  # optional: only on some pages
+    defined |= set(re.findall(r",\s*([A-Za-z_$][\w$]*)\s*=(?![=>])", code))     # let a = 1, b = 2
+    defined |= _parameters(code)
     return called - defined - guarded - KEYWORDS - BROWSER
 
 
-@pytest.mark.parametrize("page", ["index.html", "manage.html"])
+@pytest.mark.parametrize("page", ["index.html", "manage.html", "floor.html"])
 def test_page_calls_only_functions_it_loads(page):
     assert sorted(_undefined_calls(_page_code(page))) == []
 
@@ -65,3 +82,14 @@ def test_check_finds_a_deleted_helper():
 def test_dashboard_has_search_elements(element_id):
     assert _read("index.html").count(f'id="{element_id}"') == 1
     assert f'"{element_id}"' in _read("app.js"), "app.js no longer uses this element: remove it from this list"
+
+
+def test_check_finds_a_deleted_floor_helper():
+    broken = re.sub(r"function classifyScan\(", "function somethingElse(", _page_code("floor.html"))
+    assert _undefined_calls(broken) == {"classifyScan"}
+
+
+def test_check_ignores_strings_and_callback_parameters():
+    code = 'new Promise((resolve, reject) => { resolve(1); reject(2); }); el.style.transform = "translateY(0)"; ' \
+           "const t = `${pick(1)} rows(s)`; let a = 1, b = () => 1; b(); gone();"
+    assert _undefined_calls(code) == {"pick", "gone"}

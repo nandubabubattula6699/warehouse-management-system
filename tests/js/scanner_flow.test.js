@@ -150,3 +150,49 @@ test("typing a code in the overlay works the same as a scan", async () => {
 test("scanner.js never shows or hides with the hidden attribute", () => {
   assert.ok(!/\.hidden\s*=/.test(SRC), "use show(node, on) (inline display) instead of .hidden");
 });
+
+test("handheld mode (floor app): the camera stays open, each new code is reported once, Close stops it", async (t) => {
+  const env = makeEnv();
+  const out = { results: [] };
+  env.Scanner.open({ title: "Scanner", continuous: true, onResult: (v, f) => out.results.push([v, f]) });
+  t.after(() => env.Scanner.close());                          // never leave the fake camera running
+  assert.strictEqual(env.$("scannerCancel").textContent, "Close");
+  await waitFor(() => out.results.length === 1);
+  const reads = env.reads;
+  await waitFor(() => env.reads > reads + 6);                 // still decoding the same label: no second report
+  assert.deepStrictEqual(out.results, [["R8-S32-L2", "QR"]]);
+  assert.strictEqual(env.overlayShown(), true);
+  assert.ok(env.tracks.every(t => !t.stopped), "camera keeps running");
+
+  const card = env.Scanner.card();
+  card.textContent = "R8-S32-L2: 24 pcs";
+  env.Scanner.showCard(true);
+  assert.notStrictEqual(card.style.display, "none");
+
+  env.text = "LPN10000001";                                    // the next label: reported right away
+  await waitFor(() => out.results.length === 2);
+  assert.deepStrictEqual(out.results[1], ["LPN10000001", "QR"]);
+  env.$("scannerTyped").value = "LPN10000001";                 // typing always counts, even the same code
+  env.$("scannerTyped").parentNode.fire("submit");
+  assert.deepStrictEqual(out.results[2], ["LPN10000001", "typed"]);
+  assert.strictEqual(env.overlayShown(), true);
+
+  env.$("scannerCancel").fire("click");                        // Close
+  assert.strictEqual(env.overlayShown(), false);
+  assert.strictEqual(card.style.display, "none", "the card is hidden with the overlay");
+  assert.ok(env.tracks.every(t => t.stopped), "camera stopped");
+  const after = env.reads;
+  await sleep(40);
+  assert.strictEqual(env.reads, after, "decode loop stopped");
+});
+
+test("a normal scanner after handheld mode closes after one read again (and says Cancel)", async (t) => {
+  const env = makeEnv();
+  t.after(() => env.Scanner.close());
+  env.Scanner.open({ title: "Scanner", continuous: true, onResult: () => {} });
+  env.$("scannerCancel").fire("click");
+  const out = openScanner(env);
+  assert.strictEqual(env.$("scannerCancel").textContent, "Cancel");
+  await waitFor(() => out.results.length === 1);
+  assert.strictEqual(env.overlayShown(), false);
+});
