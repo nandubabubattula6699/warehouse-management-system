@@ -8,8 +8,10 @@ window.currentWarehouseUser = null;
   window.__whFetchWrapped = true;
   const originalFetch = window.fetch.bind(window);
   window.fetch = async function (input, init) {
-    const res = await originalFetch(input, init);
     const url = typeof input === "string" ? input : (input && input.url) || "";
+    // A worker badge ("W" + 20 digits) scanned into a search box works like a password: never put it in a URL.
+    if (/W[0-9]{20}/i.test(url)) throw new Error("That is a worker badge. Nothing was looked up.");
+    const res = await originalFetch(input, init);
     const path = url.replace(/^https?:\/\/[^/]+/, "");
     if (res.status === 401 && path.startsWith("/api/") && !path.startsWith("/api/auth/")) {
       const next = encodeURIComponent(window.location.pathname + window.location.search);
@@ -289,7 +291,12 @@ async function updateUserAccessStatus(userId, is_approved) {
 
 async function deleteUserAccount(userId) {
   if (!confirm("Delete this user account?")) return;
-  await fetch(`/api/admin/users/${userId}`, { method: "DELETE" });
+  const res = await fetch(`/api/admin/users/${userId}`, { method: "DELETE" });
+  if (!res.ok) {
+    let text = "The user was not deleted.";
+    try { text = (await res.json()).detail || text; } catch (e) { /* not JSON */ }
+    alert(text);
+  }
   loadAdminUsersList();
 }
 

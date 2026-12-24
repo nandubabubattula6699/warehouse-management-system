@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Alexander Warehouse OS - Sessions</title>
+  <link rel="shortcut icon" href="/favicon.ico?v=36.0">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=36.0">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=36.0">
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <header class="bg-slate-900 border-b border-slate-800 px-4 py-3 flex items-center justify-between gap-3">
+    <h1 class="text-base font-black tracking-wider uppercase text-white">Sessions, badges and PINs</h1>
+    <a href="/" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl text-xs font-semibold">Dashboard</a>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 py-4 space-y-4">
+    <nav id="tabs" class="flex flex-wrap gap-2" aria-label="Sections">
+      <button type="button" data-tab="active" class="px-3 py-2 rounded-xl text-sm font-bold border border-slate-700 bg-slate-800">Active sessions</button>
+      <button type="button" data-tab="workers" class="px-3 py-2 rounded-xl text-sm font-bold border border-slate-700 bg-slate-800">Badges and PINs</button>
+      <button type="button" data-tab="phones" class="px-3 py-2 rounded-xl text-sm font-bold border border-slate-700 bg-slate-800">Phones</button>
+      <button type="button" data-tab="history" class="px-3 py-2 rounded-xl text-sm font-bold border border-slate-700 bg-slate-800">Login history</button>
+      <button type="button" data-tab="failures" class="px-3 py-2 rounded-xl text-sm font-bold border border-slate-700 bg-slate-800">Failed sign-ins</button>
+    </nav>
+    <div id="message" role="status" aria-live="polite" class="text-sm font-semibold rounded-xl border px-3 py-2" style="display:none"></div>
+
+    <section data-panel="active" class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+      <p class="text-xs text-slate-400">One line per device. Floor sign-ins end by themselves after 30 minutes without a tap (12 hours at most); office logins after 14 days.</p>
+      <div id="activeList" class="overflow-x-auto"></div>
+    </section>
+
+    <section data-panel="workers" class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3" style="display:none">
+      <p class="text-xs text-slate-400">A badge works like a password for the floor app. Its code exists only on the printed label: printing again makes a new
+        badge and the old one stops working. A PIN is shown once, when it is made.</p>
+      <div class="flex flex-wrap items-center gap-2">
+        <select id="badgeSize" aria-label="Badge label size" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm">
+          <option value="4x2" selected>4 x 2 in (thermal)</option>
+          <option value="6240">Avery 6240 sheet (tight)</option>
+        </select>
+        <label id="badgeStartWrap" class="text-xs text-slate-400 flex items-center gap-1" style="display:none">Start at position
+          <input id="badgeStart" type="number" min="1" max="30" value="1" class="w-16 bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-slate-100">
+        </label>
+        <button type="button" id="printBadgesBtn" class="bg-sky-600 hover:bg-sky-500 text-white font-black px-4 py-2 rounded-lg text-sm disabled:opacity-40" disabled>Print badges for the ticked workers</button>
+      </div>
+      <div id="badgeWarning" class="text-sm text-amber-300" style="display:none">Avery 6240 is tight: the barcode fills almost the whole label.
+        Print ONE badge first and test-scan it on a phone before printing the rest. Print at 100 % / actual size.</div>
+      <div id="pinBox" class="rounded-xl border-2 border-emerald-500 p-4 space-y-2" style="display:none">
+        <div id="pinText" class="text-sm"></div>
+        <div id="pinValue" class="text-4xl font-black font-mono tracking-[0.3em]"></div>
+        <button type="button" id="pinHideBtn" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-lg text-xs font-semibold">Done, hide it</button>
+      </div>
+      <div id="workerList" class="overflow-x-auto"></div>
+      <p class="text-xs text-slate-400">Missing someone? Only approved Admin, Manager and Warehouse Staff users can have a badge or PIN (Dashboard, Give Access).</p>
+    </section>
+
+    <section data-panel="phones" class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3" style="display:none">
+      <p class="text-xs text-slate-400">Badges and PINs work only on these phones. To add one: open /floor on the phone (from its Home Screen icon), type a phone name and
+        your admin username and password.</p>
+      <div id="phoneList" class="overflow-x-auto"></div>
+    </section>
+
+    <section data-panel="history" class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3" style="display:none">
+      <p class="text-xs text-slate-400">Every sign-in since this screen exists. Never deleted.</p>
+      <div id="historyList" class="overflow-x-auto"></div>
+      <button type="button" id="historyMore" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-lg text-xs font-semibold" style="display:none">Show older</button>
+    </section>
+
+    <section data-panel="failures" class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3" style="display:none">
+      <p class="text-xs text-slate-400">Every refused sign-in. What was typed is never stored.</p>
+      <div id="failureList" class="overflow-x-auto"></div>
+      <button type="button" id="failureMore" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-lg text-xs font-semibold" style="display:none">Show older</button>
+    </section>
+  </main>
+
+  <script src="/static/sessions.js?v=1"></script>
+</body>
+</html>

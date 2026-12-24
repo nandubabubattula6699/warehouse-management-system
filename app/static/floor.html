@@ -24,7 +24,11 @@
   <main id="home" data-screen class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-5 min-h-screen">
     <div class="flex items-center justify-between text-xs text-slate-400">
       <span class="font-black tracking-widest text-orange-400 uppercase">Alexander Floor</span>
-      <span id="userName"></span>
+      <span class="flex items-center gap-2">
+        <span id="userName" class="font-bold text-slate-200"></span>
+        <button id="signOutBtn" type="button" style="display:none"
+                class="tap px-3 rounded-xl bg-slate-800 border border-slate-700 font-semibold text-slate-200">Not you? Sign out</button>
+      </span>
     </div>
 
     <!-- Search: style, box or spot. A Bluetooth trigger scanner types here (fast text + Enter = a scan). -->
@@ -113,12 +117,25 @@
     <div id="moveBody" class="flex flex-col gap-3"></div>
   </section>
 
+  <!-- F5: sign in (badge, or name + PIN). Covers everything until someone is signed in. Built by floor_signin.js. -->
+  <section id="signInScreen" class="fixed inset-0 z-40 overflow-y-auto" style="background:#111827">
+    <div class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-4 min-h-screen">
+      <div class="flex items-center justify-between text-xs text-slate-400">
+        <span class="font-black tracking-widest text-orange-400 uppercase">Alexander Floor</span>
+        <span id="signInPhone"></span>
+      </div>
+      <h1 class="text-2xl font-black">Sign in</h1>
+      <div id="signInBody" class="flex flex-col gap-4"></div>
+    </div>
+  </section>
+
   <div id="floorToast" role="status" aria-live="polite" style="display:none"
        class="fixed left-1/2 -translate-x-1/2 bottom-6 z-[60] max-w-[90vw] rounded-2xl bg-emerald-500 text-slate-950 font-black text-lg px-5 py-3 shadow-xl"></div>
 
-  <script src="/static/scanner.js?v=4"></script>
-  <script src="/static/floor.js?v=3"></script>
-  <script src="/static/floor_tasks.js?v=3"></script>
-  <script src="/static/floor_more.js?v=1"></script>
+  <script src="/static/scanner.js?v=5"></script>
+  <script src="/static/floor_signin.js?v=1"></script>
+  <script src="/static/floor.js?v=4"></script>
+  <script src="/static/floor_tasks.js?v=4"></script>
+  <script src="/static/floor_more.js?v=2"></script>
 </body>
 </html>

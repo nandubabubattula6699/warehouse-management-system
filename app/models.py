@@ -302,9 +302,169 @@ class WarehouseUser(Base):
     role = Column(String(50), default="STAFF", nullable=False)
     assigned_zone = Column(String(80), default="ALL_ZONES", nullable=False)
     is_approved = Column(Integer, default=0, nullable=False, index=True)  # 1=Active, 0=Pending, -1=Revoked
+    # RETIRED (migration 0013): never read; sessions are in user_sessions. Dropped by a later migration.
     session_token = Column(String(128), index=True, nullable=True)
-    last_seen_at = Column(DateTime, nullable=True)
+    last_seen_at = Column(DateTime, nullable=True)       # before 0013 only; now user_sessions.last_seen_at
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+# ------------------------------------------------------------------------------- worker sign-in + sessions (0013)
+_HEX64 = "~ '^[0-9a-f]{64}$'"
+
+
+def _ended_check(table: str):
+    return CheckConstraint("(ended_at IS NULL AND ended_by IS NULL AND end_reason IS NULL) OR "
+                           "(ended_at IS NOT NULL AND ended_by IS NOT NULL AND coalesce(btrim(end_reason), '') <> '')",
+                           name=f"ck_{table}_ended")
+
+
+class FloorDevice(Base):
+    """A phone / scanner an admin set up once (cookie, only its hash here). Badge and PIN sign-in work only there.
+    DB guard: never deleted; can only be removed (ended), once."""
+    __tablename__ = "floor_devices"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    name = Column(String(60), nullable=False)
+    token_hash = Column(String(64), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_by = _user_fk(nullable=False)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+    ended_by = _user_fk(nullable=True)
+    end_reason = Column(String(200), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_floor_devices_token_hash"),
+        CheckConstraint("name = btrim(name) AND name <> ''", name="ck_floor_devices_name"),
+        CheckConstraint(f"token_hash {_HEX64}", name="ck_floor_devices_token_hash"),
+        _ended_check("floor_devices"),
+        Index("uq_floor_devices_active_name", text("lower(name)"), unique=True,
+              postgresql_where=text("ended_at IS NULL")),
+        Index("ix_floor_devices_created_by", "created_by"),
+        Index("ix_floor_devices_ended_by", "ended_by"),
+    )
+
+
+class WorkerBadge(Base):
+    """A printed badge (Code 128 "W" + 20 random digits; only the SHA-256 is kept). One active badge per worker.
+    DB guard: never deleted; can only be ended (reprinted, revoked), once."""
+    __tablename__ = "worker_badges"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    user_id = _user_fk(nullable=False)
+    code_hash = Column(String(64), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_by = _user_fk(nullable=False)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+    ended_by = _user_fk(nullable=True)
+    end_reason = Column(String(200), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("code_hash", name="uq_worker_badges_code_hash"),
+        CheckConstraint(f"code_hash {_HEX64}", name="ck_worker_badges_code_hash"),
+        _ended_check("worker_badges"),
+        Index("uq_worker_badges_active", "user_id", unique=True, postgresql_where=text("ended_at IS NULL")),
+        Index("ix_worker_badges_user_id", "user_id"),
+        Index("ix_worker_badges_created_by", "created_by"),
+        Index("ix_worker_badges_ended_by", "ended_by"),
+    )
+
+
+class WorkerPin(Base):
+    """A worker's 4-digit PIN (salted hash). One current PIN per worker; a reset ends it and adds a new row.
+    failed_count 5 = locked until locked_until. DB guard: never deleted, the hash never changes."""
+    __tablename__ = "worker_pins"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    user_id = _user_fk(nullable=False)
+    pin_hash = Column(String(255), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_by = _user_fk(nullable=False)
+    failed_count = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    locked_until = Column(DateTime(timezone=True), nullable=True)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+    ended_by = _user_fk(nullable=True)
+    end_reason = Column(String(200), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("length(pin_hash) > 64", name="ck_worker_pins_pin_hash"),
+        CheckConstraint("failed_count BETWEEN 0 AND 5", name="ck_worker_pins_failed_count"),
+        CheckConstraint("(failed_count = 5) = (locked_until IS NOT NULL)", name="ck_worker_pins_locked"),
+        _ended_check("worker_pins"),
+        Index("uq_worker_pins_current", "user_id", unique=True, postgresql_where=text("ended_at IS NULL")),
+        Index("ix_worker_pins_user_id", "user_id"),
+        Index("ix_worker_pins_created_by", "created_by"),
+        Index("ix_worker_pins_ended_by", "ended_by"),
+    )
+
+
+class UserSession(Base):
+    """One sign-in on one device (logic: app/sessions.py). kind OFFICE (password) or FLOOR (badge / PIN: floor rights
+    only). Active = not ended and expires_at in the future. A session that timed out keeps ended_at empty.
+    DB guard: never deleted; last seen / expiry only move forward; ended once, final."""
+    __tablename__ = "user_sessions"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    user_id = _user_fk(nullable=False)
+    kind = Column(String(10), nullable=False)
+    method = Column(String(10), nullable=False)
+    badge_id = Column(BigInteger, ForeignKey("worker_badges.id", ondelete="RESTRICT"), nullable=True)
+    floor_device_id = Column(BigInteger, ForeignKey("floor_devices.id", ondelete="RESTRICT"), nullable=True)
+    token_hash = Column(String(64), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False)
+    last_seen_at = Column(DateTime(timezone=True), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    device = Column(String(80), nullable=False)             # "iPhone · Safari"
+    user_agent = Column(String(400), nullable=True)
+    ip = Column(String(45), nullable=True)                  # shown only, never used for a decision
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+    ended_by = _user_fk(nullable=True)
+    end_reason = Column(String(20), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_user_sessions_token_hash"),
+        CheckConstraint(f"token_hash {_HEX64}", name="ck_user_sessions_token_hash"),
+        CheckConstraint("kind IN ('OFFICE', 'FLOOR')", name="ck_user_sessions_kind"),
+        CheckConstraint("(kind = 'OFFICE' AND method = 'PASSWORD' AND floor_device_id IS NULL) OR "
+                        "(kind = 'FLOOR' AND method IN ('BADGE', 'PIN') AND floor_device_id IS NOT NULL)",
+                        name="ck_user_sessions_method"),
+        CheckConstraint("(method = 'BADGE') = (badge_id IS NOT NULL)", name="ck_user_sessions_badge"),
+        CheckConstraint("last_seen_at >= created_at AND expires_at > created_at", name="ck_user_sessions_times"),
+        CheckConstraint("(ended_at IS NULL) = (end_reason IS NULL) AND (ended_at IS NOT NULL OR ended_by IS NULL)",
+                        name="ck_user_sessions_ended"),
+        CheckConstraint("end_reason IN ('LOGOUT', 'SWITCHED', 'SIGNED_OUT', 'SIGNED_OUT_ALL', 'ACCESS_REVOKED', "
+                        "'PASSWORD_RESET', 'BADGE_ENDED', 'PIN_RESET', 'DEVICE_REMOVED')",
+                        name="ck_user_sessions_end_reason"),
+        Index("ix_user_sessions_open", "user_id", "expires_at", postgresql_where=text("ended_at IS NULL")),
+        Index("ix_user_sessions_user_id", "user_id"),
+        Index("ix_user_sessions_created_at", "created_at"),
+        Index("ix_user_sessions_badge_id", "badge_id"),
+        Index("ix_user_sessions_floor_device_id", "floor_device_id"),
+        Index("ix_user_sessions_ended_by", "ended_by"),
+    )
+
+
+class SignInFailure(Base):
+    """Append-only (DB trigger): every refused sign-in. Never what was typed (people type passwords in the name box)."""
+    __tablename__ = "sign_in_failures"
+
+    id = Column(BigInteger, Identity(always=True), primary_key=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    method = Column(String(20), nullable=False)
+    reason = Column(String(20), nullable=False)
+    user_id = _user_fk(nullable=True)
+    floor_device_id = Column(BigInteger, ForeignKey("floor_devices.id", ondelete="RESTRICT"), nullable=True)
+    device = Column(String(80), nullable=False)
+    user_agent = Column(String(400), nullable=True)
+    ip = Column(String(45), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("method IN ('PASSWORD', 'BADGE', 'PIN', 'DEVICE_SETUP')", name="ck_sign_in_failures_method"),
+        CheckConstraint("reason IN ('UNKNOWN_USER', 'WRONG_PASSWORD', 'NOT_APPROVED', 'NOT_ALLOWED', 'WRONG_PIN', "
+                        "'PIN_LOCKED', 'NO_PIN', 'UNKNOWN_BADGE', 'BADGE_ENDED')", name="ck_sign_in_failures_reason"),
+        Index("ix_sign_in_failures_created_at", "created_at"),
+        Index("ix_sign_in_failures_user_id", "user_id"),
+        Index("ix_sign_in_failures_floor_device_id", "floor_device_id"),
+    )
 
 
 class InboundShipment(Base):

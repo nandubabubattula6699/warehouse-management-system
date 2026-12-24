@@ -22,6 +22,15 @@ test("identify: spot labels (plain and old link QR), box labels, products, style
   assert.strictEqual(fl.classifyScan("x".repeat(200)).kind, "unknown");
 });
 
+test("a worker badge is caught first and its code is dropped", () => {
+  const code = "W12345678901234567890";
+  for (const t of [code, code.toLowerCase(), ` ${code} `, "VDA" + code, code + "VDA", "W1234567890 1234567890", "https://x/loc/" + code]) {
+    assert.deepStrictEqual(fl.classifyScan(t), { kind: "badge", code: "" }, t);
+  }
+  assert.strictEqual(fl.classifyScan("W1234567890").kind, "style");             // too short: a normal search
+  assert.strictEqual(fl.classifyScan("W-SF-L1").kind, "spot");
+});
+
 test("box states in plain words", () => {
   const states = ["IN_STOCK", "MISSING", "BLANK", "WAITING", "EMPTY", "VOID"];
   const labels = states.map(s => fl.boxStateText(s, "R91-S1-L1").label);

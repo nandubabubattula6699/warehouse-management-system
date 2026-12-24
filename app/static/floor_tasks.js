@@ -170,7 +170,9 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
     const opts = body === undefined ? { headers: { Accept: "application/json" } }
       : { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) };
     const res = await fetch(url, opts);
-    if (res.status === 401) { window.location.href = "/login?next=/floor"; throw new Error("Please log in again."); }
+    // Signed out meanwhile: the sign-in screen covers the page and the list below it stays. Nothing was changed.
+    if (res.status === 401) { window.FloorSignIn.required(); throw new Error("You were signed out. Nothing was changed. Try again."); }
+    window.FloorSignIn.active();
     let data = null;
     try { data = await res.json(); } catch (e) { /* not JSON */ }
     return { status: res.status, ok: res.ok, data };

@@ -7,10 +7,12 @@
 const PRODUCT_PATTERN = /^[0-9]{8,14}$/;                         // UPC-A / EAN-13 / GTIN: not linked to styles yet
 const STYLE_PATTERN = /^[A-Z0-9][A-Z0-9 ._\-/]{1,39}$/;
 
-// What a scanned or typed text is: { kind: "spot" | "box" | "product" | "style" | "unknown" | "empty", code }.
+// What a scanned or typed text is: { kind: "spot" | "box" | "product" | "style" | "badge" | "unknown" | "empty", code }.
+// A worker badge is caught first and its code is dropped: never looked up, never shown, never in a URL.
 function classifyScan(raw) {
   const text = String(raw || "").trim();
   if (!text) return { kind: "empty", code: "" };
+  if (hasWorkerBadge(text)) return { kind: "badge", code: "" };
   const code = normalizeScanText(text);
   if (LOCATION_PATTERN.test(code)) return { kind: "spot", code };
   if (BOX_PATTERN.test(code)) return { kind: "box", code };
@@ -97,7 +99,8 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
 
   async function getJson(url) {
     const res = await fetch(url, { headers: { Accept: "application/json" } });
-    if (res.status === 401) { window.location.href = "/login?next=/floor"; throw new Error("Please log in again."); }
+    if (res.status === 401) { window.FloorSignIn.required(); throw new Error("You were signed out. Sign in, then try again."); }
+    window.FloorSignIn.active();
     let data = null;
     try { data = await res.json(); } catch (e) { /* not JSON */ }
     return { status: res.status, data };
@@ -111,6 +114,7 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
   }
 
   async function lookup(c, fromScan) {
+    if (c.kind === "badge") return { kind: "badge" };        // no request
     if (c.kind === "spot") {
       const r = await getJson(`/api/locations/lookup?q=${encodeURIComponent(c.code)}`);
       if (r.status === 200) return { kind: "spot", data: spotSummary(r.data) };
@@ -227,6 +231,10 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
         b.addEventListener("click", () => showResult(m.style, false));
         box.appendChild(b);
       });
+    } else if (result.kind === "badge") {
+      box.className = "rounded-2xl bg-slate-800 border-2 border-amber-400 p-4 space-y-2";
+      box.appendChild(el("div", "text-2xl font-black text-amber-300", "That is a worker badge"));
+      box.appendChild(el("div", "text-sm text-slate-300", "It was not looked up or sent. To change worker, tap \"Not you? Sign out\" and scan the badge there."));
     } else {
       box.className = "rounded-2xl bg-slate-800 border-2 border-red-500 p-4 space-y-2";
       box.appendChild(el("div", "text-2xl font-black text-red-300", result.scan === false ? "Nothing found" : "Not an Alexander label"));
@@ -243,6 +251,7 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
   // ------------------------------------------------ home: search + Bluetooth scanners
   async function showResult(raw, fromScan) {
     const out = $("results");
+    if (hasWorkerBadge(raw)) $("searchInput").value = "";     // don't leave the code on screen
     out.textContent = "";
     out.style.display = "";
     out.appendChild(el("div", "text-sm text-slate-400", "Looking up…"));
@@ -276,6 +285,7 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
   let wedge = "", wedgeTimes = [];
   document.addEventListener("keydown", ev => {
     const t = ev.target;
+    if (window.FloorSignIn.visible()) { wedge = ""; wedgeTimes = []; return; }      // the sign-in screen reads badges itself
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
     if (document.getElementById("scannerOverlay") && document.getElementById("scannerOverlay").style.display !== "none") return;
     if (ev.key === "Enter") {
@@ -296,7 +306,7 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
         const mine = ++seq;
         const panel = window.Scanner.card();
         panel.textContent = "";
-        panel.appendChild(el("div", "text-sm text-slate-400", `Looking up ${String(value).slice(0, 40)}…`));
+        panel.appendChild(el("div", "text-sm text-slate-400", hasWorkerBadge(value) ? "…" : `Looking up ${String(value).slice(0, 40)}…`));
         window.Scanner.showCard(true);
         let res;
         try { res = await identify(value, true); } catch (e) { res = { kind: "unknown", code: "", why: e.message }; }
@@ -315,10 +325,5 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
     onResult: value => { $("searchInput").value = value; showResult(value, true); },
   }));
 
-  (async () => {
-    try {
-      const r = await getJson("/api/auth/me");
-      if (r.status === 200) $("userName").textContent = r.data.user.full_name || r.data.user.username;
-    } catch (e) { /* name only */ }
-  })();
+  window.FloorSignIn.start();        // who is signed in? (floor_signin.js); nobody -> the sign-in screen stays
 }

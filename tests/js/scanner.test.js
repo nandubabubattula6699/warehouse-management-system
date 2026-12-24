@@ -4,6 +4,21 @@ const test = require("node:test");
 const assert = require("node:assert");
 const sc = require("../../app/static/scanner.js");
 
+test("worker badges: accepted only as a whole code; found inside other text and inside URLs", () => {
+  const code = "W00000000000000000042";
+  assert.deepStrictEqual(sc.acceptBadge(` ${code.toLowerCase()} `), { value: code });
+  for (const bad of ["", "LPN10000001", "R3-S5-L2", code + "1", code.slice(0, 20), "X" + code]) {
+    const v = sc.acceptBadge(bad);
+    assert.ok(!v.value && v.hint && !v.hint.includes("0000"), bad);
+  }
+  assert.ok(sc.urlHasBadge(`/api/styles/${code}`));
+  assert.ok(sc.urlHasBadge(`/api/styles?q=vda%20${code.toLowerCase()}&limit=20`));
+  assert.ok(sc.urlHasBadge("/api/styles?q=W0000000000%200000000042"));
+  for (const ok of ["/api/boxes/lookup?q=LPN10000001", "/api/locations/lookup?q=W-SF-L1", "/api/styles/VDAW-045", "/x?q=%E0%A4%A", "", null]) {
+    assert.ok(!sc.urlHasBadge(ok), String(ok));
+  }
+});
+
 test("plain codes and old link QRs both give the location code", () => {
   assert.strictEqual(sc.normalizeScanText("R8-S32-L2"), "R8-S32-L2");
   assert.strictEqual(sc.normalizeScanText(" r8-s32-l2 "), "R8-S32-L2");

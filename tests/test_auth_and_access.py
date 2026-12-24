@@ -12,6 +12,10 @@ PUBLIC_API = {
     ("POST", "/api/auth/signup"),
     ("POST", "/api/auth/logout"),
     ("GET", "/api/auth/me"),  # returns 401 itself when not logged in
+    ("GET", "/api/floor/sign-in/options"),   # names only on a phone an admin set up (tests/test_floor_signin.py)
+    ("POST", "/api/floor/sign-in/badge"),    # set-up phones only
+    ("POST", "/api/floor/sign-in/pin"),      # set-up phones only
+    ("POST", "/api/floor/device/setup"),     # checks an admin's username + password itself
 }
 
 
