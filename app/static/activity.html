@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Alexander Warehouse OS - Activity</title>
+  <link rel="shortcut icon" href="/favicon.ico?v=36.0">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=36.0">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=36.0">
+  <style>
+    table.report { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    table.report th { text-align: left; color: #94a3b8; font-weight: 700; padding: 0.4rem 0.5rem; border-bottom: 1px solid #334155; white-space: nowrap; }
+    table.report td { padding: 0.4rem 0.5rem; border-bottom: 1px solid #1e293b; vertical-align: top; }
+    table.report td.num, table.report th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    table.report td.when { white-space: nowrap; color: #cbd5e1; }
+    table.report tr.total td { font-weight: 800; border-top: 2px solid #475569; }
+    .preset[aria-pressed="true"] { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <header class="bg-slate-900 border-b border-slate-800 px-4 py-3 flex items-center justify-between gap-3">
+    <h1 class="text-base font-black tracking-wider uppercase text-white">Activity</h1>
+    <a href="/" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl text-xs font-semibold">Dashboard</a>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-3 sm:px-4 py-4 space-y-4">
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-3" aria-label="Filters">
+      <div class="flex flex-wrap gap-2" role="group" aria-label="Period">
+        <button type="button" class="preset px-3 py-2 rounded-xl text-sm font-bold border border-slate-700 bg-slate-800" data-preset="today" aria-pressed="true">Today</button>
+        <button type="button" class="preset px-3 py-2 rounded-xl text-sm font-bold border border-slate-700 bg-slate-800" data-preset="yesterday" aria-pressed="false">Yesterday</button>
+        <button type="button" class="preset px-3 py-2 rounded-xl text-sm font-bold border border-slate-700 bg-slate-800" data-preset="7d" aria-pressed="false">Last 7 days</button>
+        <button type="button" class="preset px-3 py-2 rounded-xl text-sm font-bold border border-slate-700 bg-slate-800" data-preset="range" aria-pressed="false">Date range</button>
+      </div>
+      <div id="rangeBox" class="flex flex-wrap items-center gap-2 text-sm" style="display:none">
+        <label class="flex items-center gap-1">From <input id="dateFrom" type="date" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-slate-100"></label>
+        <label class="flex items-center gap-1">To <input id="dateTo" type="date" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-slate-100"></label>
+      </div>
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 text-sm">
+        <label class="flex flex-col gap-1 text-xs text-slate-400">User
+          <select id="userFilter" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-slate-100"><option value="">Everyone</option></select>
+        </label>
+        <label class="flex flex-col gap-1 text-xs text-slate-400">Spot or row
+          <input id="spotFilter" type="text" maxlength="30" placeholder="e.g. R93 or R93-S1-L1" autocapitalize="characters" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-slate-100">
+        </label>
+        <label class="flex flex-col gap-1 text-xs text-slate-400">Style (starts with)
+          <input id="styleFilter" type="text" maxlength="100" placeholder="e.g. VDAW-045" autocapitalize="characters" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-slate-100">
+        </label>
+        <label class="flex flex-col gap-1 text-xs text-slate-400">Device
+          <select id="deviceFilter" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-slate-100"><option value="">Any device</option></select>
+        </label>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" id="showBtn" class="bg-sky-600 hover:bg-sky-500 text-white font-black px-4 py-2 rounded-lg text-sm">Show</button>
+        <a id="downloadLink" href="/api/activity.xlsx" class="bg-emerald-700 hover:bg-emerald-600 text-white font-black px-4 py-2 rounded-lg text-sm">Download (.xlsx)</a>
+        <span id="periodText" class="text-sm text-slate-300"></span>
+      </div>
+      <p class="text-xs text-slate-400">All times are California time (Pacific). Read only: this page changes nothing. Device = the sign-in that person had open at that moment.</p>
+    </section>
+
+    <div id="message" role="status" aria-live="polite" class="text-sm font-semibold rounded-xl border px-3 py-2" style="display:none"></div>
+
+    <section aria-label="Summary">
+      <div id="tiles" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2"></div>
+    </section>
+
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-2" data-section="spots">
+      <h2 class="text-sm font-black uppercase tracking-wider">1. Spots: added / switched off / on</h2>
+      <div class="overflow-x-auto" data-part="table"></div>
+      <div class="flex flex-wrap items-center gap-2 text-xs" data-part="pager"></div>
+      <div class="text-sm" data-part="totals"></div>
+    </section>
+
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-2" data-section="boxes">
+      <h2 class="text-sm font-black uppercase tracking-wider">2. Boxes</h2>
+      <div class="overflow-x-auto" data-part="table"></div>
+      <div class="flex flex-wrap items-center gap-2 text-xs" data-part="pager"></div>
+      <div class="overflow-x-auto" data-part="totals"></div>
+    </section>
+
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-2" data-section="movements">
+      <h2 class="text-sm font-black uppercase tracking-wider">3. Stock movements</h2>
+      <div class="overflow-x-auto" data-part="table"></div>
+      <div class="flex flex-wrap items-center gap-2 text-xs" data-part="pager"></div>
+      <div class="space-y-3" data-part="totals"></div>
+    </section>
+
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-2" data-section="people">
+      <h2 class="text-sm font-black uppercase tracking-wider">4. People</h2>
+      <div class="overflow-x-auto" data-part="table"></div>
+      <div class="flex flex-wrap items-center gap-2 text-xs" data-part="pager"></div>
+      <div data-part="totals"></div>
+    </section>
+  </main>
+
+  <script src="/static/activity.js?v=1"></script>
+</body>
+</html>

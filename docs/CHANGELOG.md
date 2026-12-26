@@ -1,5 +1,30 @@
 # Changelog
 
+## Office report: Activity (branch `feature/activity-report`, not deployed)
+
+No migration, no database change, no new environment variable. Read only: the report only runs SELECT queries.
+- New page /activity (ADMIN and MANAGER, office login; link "Activity" on the dashboard next to Audit). Works on PC
+  and phone. Period: Today / Yesterday / Last 7 days / a date range (366 days at most), in California calendar days
+  (America/Los_Angeles; PostgreSQL does the summer / winter time). Filters: user, spot or row (R93 = every R93-... spot),
+  style (starts with), device.
+- Tiles: spots added / switched off / on; blank labels printed; boxes filled and mapped (boxes, pcs); pcs taken out by
+  reason; boxes moved; recounts (spot counts, difference pcs, boxes missing / found); review flags opened / reviewed;
+  other stock out (office edits, sheets, picks).
+- Sections, newest first, paged by the server (50 a page), totals at the bottom: Spots (location_changes), Boxes
+  (box_events, with what was in the box, take-out reason and order #), Stock movements (every movement, Part 1
+  Allbirds rows included; totals per type, per spot, per style), People (actions, pcs in / out / moved, devices, first
+  and last activity).
+- Device: nothing records it per action, so it is the sign-in that person had open at that moment (floor phone name,
+  else e.g. "iPhone · Safari"); two open sign-ins on different devices = "More than one device"; none = empty.
+- Download (.xlsx): Summary, Spots, Boxes, Movements, People, same filters (100,000 rows per sheet at most).
+- Box card (floor scanner and office Lookup, /api/boxes/lookup): the box's whole story from box_events, oldest first,
+  California time, plain words: printed, filled (lines + pcs), mapped (spot), moved (from -> to), counted / missing /
+  found, taken out (reason, Order/PO, from which spot, pcs) and some pcs taken out, voided; who, and the device when
+  known. The card shows the newest 3; "Full history" shows all. An EMPTY box says at the top: "Taken out by NAME ·
+  DATE TIME · REASON · Order/PO X · from SPOT · N pcs" and "This box number is used up and never used again".
+  floor.js v=6, loc.js v=40.
+- Tests: tests/test_activity.py, tests/js/activity.test.js; activity.html added to the static-pages check. Box story: tests/test_box_story.py, tests/js/box_story.test.js; loc.html added to the static-pages check.
+
 ## Floor app: built-in scanner mode (branch `feature/hardware-scanner-mode`, not deployed)
 
 No migration, no database change, no server change, no new environment variable.

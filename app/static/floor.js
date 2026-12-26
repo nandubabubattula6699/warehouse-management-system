@@ -79,11 +79,24 @@ function filledText(by, at) {
   return "Filled" + (by ? ` by ${by}` : "") + (when ? ` on ${when}` : "");
 }
 
+// A box's story (server: app/activity.py box_story): the newest few, or all of them; the EMPTY box's banner.
+function boxStoryView(data, full) {
+  const story = data.story || [];
+  const shown = full ? story : story.slice(-(data.story_shown || 3));
+  return {
+    banner: data.used_up ? [data.used_up.text, data.used_up.note].filter(Boolean) : [],
+    lines: shown.map(e => `${e.at} · ${e.text}`),
+    total: story.length,
+    hidden: story.length - shown.length,
+  };
+}
+
 // The scan card buttons open the floor flows (floor_tasks.js, floor_more.js) with the spot / box filled in.
 const actionTasks = { mapHere: "startMap", recount: "startRecount", move: "startMove", takeOut: "startTakeOut" };
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { classifyScan, boxStateText, styleSummary, spotSummary, isFastEntry, actionTasks, filledText };
+  module.exports = { classifyScan, boxStateText, styleSummary, spotSummary, isFastEntry, actionTasks, filledText,
+    boxStoryView };
 }
 
 // ---------------------------------------------------------------- browser part
@@ -155,6 +168,25 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
     return b;
   }
 
+  // History (California time, newest last): the newest few; "Full history" shows every step.
+  function storyBlock(d) {
+    const wrap = el("div", "border-t border-slate-700 pt-2 space-y-1");
+    wrap.appendChild(el("div", "text-xs font-bold uppercase tracking-wider text-slate-400", "History (California time, newest last)"));
+    const list = el("ul", "text-sm space-y-1");
+    const btn = el("button", "tap w-full rounded-xl bg-slate-900 border border-slate-700 font-bold text-sm");
+    btn.type = "button";
+    function draw(full) {
+      const view = boxStoryView(d, full);
+      list.replaceChildren(...view.lines.map(t => el("li", "text-slate-200", t)));
+      btn.textContent = full ? "Show less" : `Full history (${view.total})`;
+      btn.style.display = full || view.hidden > 0 ? "" : "none";
+      btn.onclick = () => draw(!full);
+    }
+    draw(false);
+    wrap.append(list, btn);
+    return wrap;
+  }
+
   function card(result) {
     const box = el("div", "rounded-2xl bg-slate-800 border border-slate-700 p-4 space-y-3");
     if (result.kind === "spot") {
@@ -193,7 +225,11 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
       head.appendChild(el("span", "text-3xl font-black font-mono", d.code));
       head.appendChild(el("span", "px-2 py-1 rounded-lg text-xs font-black uppercase " + toneCls[st.tone], st.label));
       box.appendChild(head);
-      if (st.text) box.appendChild(el("div", "text-sm text-slate-300", st.text));
+      if (d.used_up) {
+        const banner = el("div", "rounded-xl border-2 border-red-500 bg-red-950/40 px-3 py-2 space-y-1");
+        boxStoryView(d, false).banner.forEach((t, i) => banner.appendChild(el("div", i ? "text-sm text-red-200" : "font-black", t)));
+        box.appendChild(banner);
+      } else if (st.text) box.appendChild(el("div", "text-sm text-slate-300", st.text));
       if (d.filled_by || d.filled_at) box.appendChild(el("div", "text-sm text-slate-300", filledText(d.filled_by, d.filled_at)));
       if (d.lines && d.lines.length) {
         box.appendChild(el("div", "text-lg font-bold", `${d.summary.total} pcs`));
@@ -207,6 +243,7 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
         row.append(actionButton("Move", "move", d.code, true), actionButton("Take out", "takeOut", d.code, true));
         box.appendChild(row);
       }
+      if ((d.story || []).length) box.appendChild(storyBlock(d));
     } else if (result.kind === "style") {
       const d = result.data;
       box.appendChild(el("div", "text-xs font-bold uppercase tracking-wider text-orange-400", "Style"));
