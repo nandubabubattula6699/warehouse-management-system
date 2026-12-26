@@ -168,6 +168,8 @@ from app.floor_auth import router as floor_auth_router  # noqa: E402  (Floor sig
 app.include_router(floor_auth_router)
 from app.sessions_api import router as sessions_router  # noqa: E402  (Admin: /sessions, badges, PINs, phones)
 app.include_router(sessions_router)
+from app.activity_api import router as activity_router  # noqa: E402  (Office report: /activity, read-only)
+app.include_router(activity_router)
 
 
 @app.get("/api/health")
