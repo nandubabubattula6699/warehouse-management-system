@@ -83,11 +83,11 @@ def test_existing_screens_open_with_the_spot_or_box_filled_in():
 
 
 def test_every_page_loads_the_new_scanner_version():
-    """scanner.js changed (handheld mode): every page that loads it asks for the new version, so phones don't keep the
+    """scanner.js changed (built-in scanner mode): every page that loads it asks for the new version, so phones don't keep the
     old cached file."""
     for page in STATIC.glob("*.html"):
         for v in re.findall(r"/static/scanner\.js\?v=(\d+)", page.read_text(encoding="utf-8")):
-            assert v == "5", page.name
+            assert v == "6", page.name
 
 
 def test_floor_is_read_only():
@@ -135,7 +135,45 @@ def test_badge_scanned_into_any_search_is_stopped_before_the_request():
 
 
 @needs_node
-@pytest.mark.parametrize("name", ["floor", "floor_signin", "sessions", "floor_tasks", "floor_more", "review_flags", "loc_box"])
+@pytest.mark.parametrize("name", ["floor", "floor_signin", "sessions", "floor_tasks", "floor_more", "review_flags", "loc_box",
+                                  "floor_hardware"])
 def test_floor_helpers_js(name):
     r = subprocess.run(["node", "--test", f"tests/js/{name}.test.js"], cwd=ROOT, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_built_in_scanner_mode_on_the_page(staff):
+    """Rugged handhelds (trigger types the code + Enter): a Settings screen, the offer, the ready sign, and the camera
+    buttons marked so the mode hides them. floor_hardware.js loads after scanner.js and before everything else."""
+    html = staff.get("/floor").text
+    for element_id in ("settingsBtn", "settingsScreen", "settingsDone", "modeHardware", "modeCamera", "modeNow",
+                       "scannerTest", "triggerHint", "scannerSuggest", "suggestYes", "suggestNo"):
+        assert html.count(f'id="{element_id}"') == 1, element_id
+    assert '<section id="settingsScreen" data-screen' in html
+    assert re.search(r'id="searchScanBtn"[^>]*\n?\s*class="camera-only ', html)
+    assert ".hw-scanner .camera-only { display: none !important; }" in html
+    order = [html.index(f"/static/{name}") for name in
+             ("scanner.js", "floor_hardware.js", "floor_signin.js", "floor.js", "floor_tasks.js", "floor_more.js")]
+    assert order == sorted(order)
+
+
+def test_every_task_screen_takes_a_trigger_scan():
+    """Each task screen has a resume function (its scanner closed: reopen the step's scanner with the code); confirm
+    steps hold the scan; every list says "already in the list" for a second scan of the same label."""
+    tasks = (STATIC / "floor_tasks.js").read_text(encoding="utf-8")
+    more = (STATIC / "floor_more.js").read_text(encoding="utf-8")
+    assert "addBoxScreen: resumeAddBox, mapScreen: resumeMap" in tasks
+    assert "takeOutScreen: resumeTakeOut, recountScreen: resumeRecount, moveScreen: resumeMove" in more
+    assert tasks.count('dataset.stage = "confirm"') == 1 and more.count('dataset.stage = "confirm"') == 2
+    assert more.count('dataset.stage = "some"') == 1
+    assert tasks.count("is already in the list") >= 2 and more.count("is already in the list") >= 3
+
+
+def test_built_in_scanner_mode_sends_nothing_and_shows_badges_nowhere():
+    """floor_hardware.js only reads keys and hands codes to the page: no request of its own; the settings test line
+    never shows a badge; the sign-in badge still goes only in a POST body."""
+    src = (STATIC / "floor_hardware.js").read_text(encoding="utf-8")
+    assert "fetch(" not in src and "innerHTML" not in src and "XMLHttpRequest" not in src
+    assert 'badge: "a worker badge (not shown)"' in src
+    signin = (STATIC / "floor_signin.js").read_text(encoding="utf-8")
+    assert 'send("/api/floor/sign-in/badge", { code }' in signin

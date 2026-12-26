@@ -151,6 +151,7 @@ if (typeof document !== "undefined" && document.getElementById("takeOutScreen") 
   function done(bodyId, title, lines, again, againLabel) {
     const body = $(bodyId);
     body.textContent = "";
+    body.dataset.stage = "done";
     body.appendChild(el("div", "text-5xl text-center pt-8", "✓"));
     body.appendChild(el("div", "text-3xl font-black text-center", title));
     lines.filter(Boolean).forEach(t => body.appendChild(el("div", "text-center text-lg text-slate-300", t)));
@@ -206,6 +207,7 @@ if (typeof document !== "undefined" && document.getElementById("takeOutScreen") 
   function renderTake(text, tone) {
     const body = $("takeOutBody");
     body.textContent = "";
+    body.dataset.stage = "list";
     if (text) body.appendChild(messageBox(text, tone));
     const t = takeTotals(take.list);
     body.appendChild(el("div", "text-lg font-bold", `To take out: ${plural(t.boxes, "box", "boxes")} · ${t.pcs} pcs`));
@@ -261,6 +263,7 @@ if (typeof document !== "undefined" && document.getElementById("takeOutScreen") 
     const item = take.list[index];
     const body = $("takeOutBody");
     body.textContent = "";
+    body.dataset.stage = "some";
     body.appendChild(el("div", "text-2xl font-black font-mono", item.code));
     body.appendChild(el("div", "text-slate-300", "Some pcs: how many of each line come out of this box?"));
     const inputs = {};
@@ -311,6 +314,7 @@ if (typeof document !== "undefined" && document.getElementById("takeOutScreen") 
     }
     const body = $("takeOutBody");
     body.textContent = "";
+    body.dataset.stage = "confirm";
     const totals = { boxes: r.data.box_count, pcs: r.data.pieces };
     body.appendChild(el("div", "text-3xl font-black text-center pt-6", takeConfirmText(totals, take.reason, take.order)));
     body.appendChild(el("div", "text-center text-slate-300", "The pieces leave the stock. Whole boxes become empty."));
@@ -351,6 +355,7 @@ if (typeof document !== "undefined" && document.getElementById("takeOutScreen") 
   function recountIdle(text, tone) {
     const body = $("recountBody");
     body.textContent = "";
+    body.dataset.stage = "spot";
     body.appendChild(messageBox(text, tone));
     body.appendChild(button("Scan a spot", "w-full " + BIG, scanRecountSpot));
   }
@@ -404,6 +409,7 @@ if (typeof document !== "undefined" && document.getElementById("takeOutScreen") 
   function renderRecount(text, tone) {
     const body = $("recountBody");
     body.textContent = "";
+    body.dataset.stage = "list";
     const head = el("div", "rounded-2xl bg-slate-800 border border-slate-700 p-4");
     head.appendChild(el("div", "text-xs font-bold uppercase tracking-wider text-orange-400", "Recount spot"));
     head.appendChild(el("div", "text-3xl font-black font-mono", rc.spot));
@@ -536,6 +542,7 @@ if (typeof document !== "undefined" && document.getElementById("takeOutScreen") 
   function renderMove(text, tone) {
     const body = $("moveBody");
     body.textContent = "";
+    body.dataset.stage = "list";
     if (text) body.appendChild(messageBox(text, tone));
     const t = mvTotals();
     body.appendChild(el("div", "text-lg font-bold", `To move: ${plural(t.boxes, "box", "boxes")} · ${t.pcs} pcs`));
@@ -564,6 +571,7 @@ if (typeof document !== "undefined" && document.getElementById("takeOutScreen") 
     const totals = { boxes: r.data.boxes.length, pcs: r.data.pieces_moved };
     const body = $("moveBody");
     body.textContent = "";
+    body.dataset.stage = "confirm";
     body.appendChild(el("div", "text-3xl font-black text-center pt-6", moveConfirmText(totals, r.data.code)));
     body.appendChild(button("Yes, move them", "w-full text-2xl " + BIG, () => applyMove(r.data.code, r.data.plan_hash, totals)));
     body.appendChild(button("No, go back", "w-full " + PLAIN, () => renderMove()));
@@ -583,10 +591,39 @@ if (typeof document !== "undefined" && document.getElementById("takeOutScreen") 
     mv.boxes = [];
   }
 
+  // ------------------------------------------------ built-in scanner mode (floor_hardware.js)
+  // A trigger scan on this screen while its scanner is closed: reopen the step's scanner and hand it the code.
+  function resumeTakeOut(code) {
+    const action = resumeAction($("takeOutBody").dataset.stage, takingOut);
+    if (action === "hold") return "hold";
+    if (action === "restart") startTakeOut(); else scanTake();
+    window.Scanner.feed(code);
+    return "ok";
+  }
+
+  function resumeRecount(code) {
+    const action = resumeAction($("recountBody").dataset.stage, recounting);
+    if (action === "hold") return "hold";
+    if (action === "restart" || !rc.spot) startRecount();
+    else { readLoose(); scanRecountBoxes(); }          // keep the loose pcs typed so far
+    window.Scanner.feed(code);
+    return "ok";
+  }
+
+  function resumeMove(code) {
+    const action = resumeAction($("moveBody").dataset.stage, moving);
+    if (action === "hold") return "hold";
+    if (action === "restart") startMove(); else scanMove();
+    window.Scanner.feed(code);
+    return "ok";
+  }
+
   // ------------------------------------------------ wiring
   $("takeOutBtn").addEventListener("click", () => startTakeOut());
   $("recountBtn").addEventListener("click", () => startRecount());
   $("moveBtn").addEventListener("click", () => startMove());
   ["takeOutDone", "recountDone", "moveDone"].forEach(id => $(id).addEventListener("click", K.goHome));
   window.FloorTasks = Object.assign(window.FloorTasks || {}, { startTakeOut, startRecount, startMove });
+  window.FloorTasks.resume = Object.assign(window.FloorTasks.resume || {},
+    { takeOutScreen: resumeTakeOut, recountScreen: resumeRecount, moveScreen: resumeMove });
 }

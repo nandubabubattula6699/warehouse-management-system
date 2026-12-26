@@ -18,6 +18,11 @@
     .tap { min-height: 52px; }
     .safe-top { padding-top: max(0.75rem, env(safe-area-inset-top)); }
     .safe-bottom { padding-bottom: max(1rem, env(safe-area-inset-bottom)); }
+    /* Built-in scanner mode (floor_hardware.js): no camera buttons; the trigger reads every code. */
+    .hw-only { display: none !important; }
+    .hw-scanner .hw-only { display: block !important; }
+    .hw-scanner .camera-only { display: none !important; }
+    .hw-scanner #searchInput { padding-right: 1rem; }
   </style>
 </head>
 <body class="text-slate-100 min-h-screen font-sans antialiased">
@@ -26,6 +31,8 @@
       <span class="font-black tracking-widest text-orange-400 uppercase">Alexander Floor</span>
       <span class="flex items-center gap-2">
         <span id="userName" class="font-bold text-slate-200"></span>
+        <button id="settingsBtn" type="button" aria-label="Settings"
+                class="tap w-12 rounded-xl bg-slate-800 border border-slate-700 text-xl text-slate-200">⚙</button>
         <button id="signOutBtn" type="button" style="display:none"
                 class="tap px-3 rounded-xl bg-slate-800 border border-slate-700 font-semibold text-slate-200">Not you? Sign out</button>
       </span>
@@ -37,7 +44,7 @@
              placeholder="Search style, box, spot" aria-label="Search style, box, spot"
              class="tap w-full bg-slate-800 border border-slate-700 focus:border-orange-500 focus:outline-none rounded-2xl pl-4 pr-16 text-lg font-semibold uppercase placeholder:normal-case placeholder:font-normal placeholder:text-slate-400 text-white">
       <button id="searchScanBtn" type="button" aria-label="Scan into search"
-              class="absolute right-1 top-1 bottom-1 w-14 rounded-xl bg-slate-700 hover:bg-slate-600 flex items-center justify-center text-orange-400">
+              class="camera-only absolute right-1 top-1 bottom-1 w-14 rounded-xl bg-slate-700 hover:bg-slate-600 flex items-center justify-center text-orange-400">
         <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/>
           <path d="M7 8v8M10 8v8M13 8v8M16 8v8"/>
@@ -58,7 +65,8 @@
         <rect x="29.5" y="0" width="1" height="24"/><rect x="32" y="0" width="1.5" height="24"/><rect x="35" y="0" width="1" height="24"/>
       </svg>
       <span class="text-3xl font-black tracking-[0.3em] text-white">SCANNER</span>
-      <span class="text-xs text-slate-400">Spots, boxes and styles. Scanning changes nothing.</span>
+      <span class="camera-only text-xs text-slate-400">Spots, boxes and styles. Scanning changes nothing.</span>
+      <span class="hw-only text-xs text-slate-400">Ready - press trigger on this screen, or tap for the scanner panel. Scanning changes nothing.</span>
     </button>
 
     <nav class="grid grid-cols-2 gap-3" aria-label="Tasks">
@@ -117,6 +125,26 @@
     <div id="moveBody" class="flex flex-col gap-3"></div>
   </section>
 
+  <!-- Settings on this device (floor_hardware.js): built-in scanner or camera. -->
+  <section id="settingsScreen" data-screen class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-4 min-h-screen" style="display:none">
+    <div class="flex items-center justify-between">
+      <h1 class="text-2xl font-black">Settings</h1>
+      <button id="settingsDone" type="button" class="tap px-5 rounded-2xl bg-slate-800 border border-slate-700 font-black">Home</button>
+    </div>
+    <div class="rounded-2xl bg-slate-800 border border-slate-700 p-4 space-y-3">
+      <div class="text-xs font-bold uppercase tracking-wider text-orange-400">Scanner on this device</div>
+      <button id="modeHardware" type="button" aria-pressed="false" class="tap w-full rounded-2xl font-black text-lg px-4 text-left">This device has a built-in scanner (trigger)</button>
+      <button id="modeCamera" type="button" aria-pressed="false" class="tap w-full rounded-2xl font-black text-lg px-4 text-left">Use the camera</button>
+      <div id="modeNow" class="text-sm font-bold text-slate-200"></div>
+      <div class="text-sm text-slate-400">Built-in scanner: no camera; every screen is ready for the trigger. The scanner must type the code and end it with Enter (Scan Settings: Output Mode = Simulation Keyboard). Saved on this device only.</div>
+    </div>
+    <div class="rounded-2xl bg-slate-800 border border-slate-700 p-4 space-y-2">
+      <div class="text-xs font-bold uppercase tracking-wider text-orange-400">Test</div>
+      <div class="text-sm text-slate-300">Press the trigger on any label. Nothing is looked up or changed.</div>
+      <div id="scannerTest" class="text-lg font-bold text-white min-h-[1.75rem]" aria-live="polite"></div>
+    </div>
+  </section>
+
   <!-- F5: sign in (badge, or name + PIN). Covers everything until someone is signed in. Built by floor_signin.js. -->
   <section id="signInScreen" class="fixed inset-0 z-40 overflow-y-auto" style="background:#111827">
     <div class="max-w-xl mx-auto px-4 safe-top safe-bottom flex flex-col gap-4 min-h-screen">
@@ -129,13 +157,29 @@
     </div>
   </section>
 
+  <!-- Built-in scanner mode: the sign at the bottom of each screen (floor_hardware.js). -->
+  <div id="triggerHint" aria-live="polite" style="display:none"
+       class="fixed left-3 bottom-3 z-30 rounded-full bg-black/90 border border-orange-500 text-orange-300 text-sm font-black px-4 py-2 pointer-events-none"></div>
+
+  <!-- A trigger scan seen while the scanner setting was never chosen: offer the built-in scanner mode. -->
+  <div id="scannerSuggest" role="dialog" aria-label="Built-in scanner" style="display:none"
+       class="fixed inset-x-3 bottom-3 z-[70] max-w-xl mx-auto rounded-2xl bg-slate-800 border-2 border-orange-500 p-4 space-y-3 shadow-2xl">
+    <div class="text-lg font-black text-white">This device seems to have a built-in scanner.</div>
+    <div class="text-sm text-slate-300">Turn on scanner mode? No camera; every screen is ready for the trigger. You can change it in Settings.</div>
+    <div class="grid grid-cols-2 gap-3">
+      <button id="suggestYes" type="button" class="tap rounded-2xl bg-orange-500 text-slate-950 font-black text-lg">Yes, turn on</button>
+      <button id="suggestNo" type="button" class="tap rounded-2xl bg-slate-700 text-slate-100 font-black text-lg">No, camera</button>
+    </div>
+  </div>
+
   <div id="floorToast" role="status" aria-live="polite" style="display:none"
        class="fixed left-1/2 -translate-x-1/2 bottom-6 z-[60] max-w-[90vw] rounded-2xl bg-emerald-500 text-slate-950 font-black text-lg px-5 py-3 shadow-xl"></div>
 
-  <script src="/static/scanner.js?v=5"></script>
-  <script src="/static/floor_signin.js?v=1"></script>
-  <script src="/static/floor.js?v=4"></script>
-  <script src="/static/floor_tasks.js?v=4"></script>
-  <script src="/static/floor_more.js?v=2"></script>
+  <script src="/static/scanner.js?v=6"></script>
+  <script src="/static/floor_hardware.js?v=1"></script>
+  <script src="/static/floor_signin.js?v=2"></script>
+  <script src="/static/floor.js?v=5"></script>
+  <script src="/static/floor_tasks.js?v=5"></script>
+  <script src="/static/floor_more.js?v=3"></script>
 </body>
 </html>

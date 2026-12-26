@@ -325,5 +325,10 @@ if (typeof document !== "undefined" && document.getElementById("home")) {
     onResult: value => { $("searchInput").value = value; showResult(value, true); },
   }));
 
+  // Built-in scanner mode (floor_hardware.js): a trigger scan on Home. A badge never goes into the search field.
+  window.FloorHome = {
+    scan: code => { $("searchInput").value = hasWorkerBadge(code) ? "" : String(code).trim(); showResult(code, true); },
+  };
+
   window.FloorSignIn.start();        // who is signed in? (floor_signin.js); nobody -> the sign-in screen stays
 }
