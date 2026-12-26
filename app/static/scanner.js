@@ -12,6 +12,10 @@
 // A read counts only when the same text is decoded twice within CONFIRM_MS (guards against a one-frame misread).
 // accept() decides if the code is the right kind: { hint } keeps the camera open and shows the hint. The overlay also
 // has a "type it" box, so a page still works with no camera. Every scanned value is shown with textContent only.
+//
+// Built-in scanner mode (rugged handhelds whose trigger types the code + Enter, e.g. YK927 "Simulation Keyboard"):
+// Scanner.setHardware(true) -> open() starts no camera and shows "Ready - press trigger"; the page sends each trigger
+// scan in with Scanner.feed(code) (floor_hardware.js reads the keys). Same accept rules, beep, cards and lists.
 
 const SCANNER_VENDOR = "/static/vendor/zxing-wasm-3.1.8/";
 const SCANNER_FORMATS = ["QRCode", "Code128", "UPCA", "EAN13", "Code39"];   // GS1-128 is a Code 128 (symbology ]C1)
@@ -221,6 +225,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       ["playsinline", "webkit-playsinline", "muted", "autoplay"].forEach(a => video.setAttribute(a, ""));
       video.muted = true;
       const box = el("div", "absolute border-2 border-emerald-400 rounded-lg pointer-events-none");
+      box.id = "scannerBox";
       Object.assign(box.style, { left: "10%", width: "80%", top: "25%", height: "50%",
                                  boxShadow: "0 0 0 9999px rgba(0,0,0,0.45)" });
       const tap = el("button", "absolute inset-0 m-auto w-64 h-20 bg-sky-600 text-white rounded-2xl text-lg font-black",
@@ -228,7 +233,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       tap.type = "button"; tap.id = "scannerTap"; show(tap, false);
       const err = el("div", "absolute inset-x-4 top-4 bg-red-950/90 border border-red-500 text-red-100 rounded-xl p-3 text-sm");
       err.id = "scannerError"; show(err, false);
-      stage.append(video, box, tap, err);
+      // Built-in scanner mode: no camera, a big "press the trigger" sign instead.
+      const ready = el("div", "absolute inset-x-0 top-0 bottom-1/3 flex flex-col items-center justify-center gap-3 px-6 text-center");
+      ready.id = "scannerReady"; show(ready, false);
+      ready.appendChild(el("div", "text-5xl", "\u25CE"));
+      ready.appendChild(el("div", "text-3xl font-black text-orange-400", "Ready - press trigger"));
+      ready.appendChild(el("div", "text-sm text-slate-400", "Point the scanner at the label and press the trigger."));
+      stage.append(video, box, tap, err, ready);
 
       // Handheld mode: the page's answer for the last scan, sliding up over the bottom of the camera view.
       const card = el("div", "absolute inset-x-0 bottom-0 max-h-[55%] overflow-y-auto bg-slate-900 border-t-2 " +
@@ -302,14 +313,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       setTimeout(() => { c.style.transform = "translateY(0)"; }, 20);   // slide up
     }
 
-    // A code from the camera (confirmed) or typed: accept -> result and close; wrong kind -> hint, keep scanning.
-    function handle(text, format, typed) {
+    // A code from the camera (confirmed), typed, or from the built-in trigger (wedge: every press counts, no repeat
+    // guard, so a second scan of the same label reaches the page, which says "already in the list").
+    // accept -> result and close; wrong kind -> hint, keep scanning.
+    function handle(text, format, typed, wedge) {
       if (!opts) return;
       const verdict = opts.accept ? opts.accept(text, format) : { value: text };
       if (verdict && verdict.hint) { hint(verdict.hint); return; }
       const value = verdict ? verdict.value : text;
       if (opts.continuous) {               // handheld: keep scanning; the same code in view is reported once
-        if (!typed && !repeat(value, performance.now())) return;
+        if (!typed && !wedge && !repeat(value, performance.now())) return;
         if (!typed) feedback();
         hint("");
         $("scannerTyped").value = "";
@@ -406,11 +419,18 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       startCamera();
     }
 
-    function open(o) {
-      try {  // created during the tap, so the beep is allowed later (iPhone)
+    // Sound needs a tap or a key press first (iPhone, Chrome): called from open() and from every trigger key press.
+    function prime() {
+      try {
         audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
         if (audioCtx.state === "suspended") audioCtx.resume();
       } catch (e) { audioCtx = null; }
+    }
+
+    let hardware = false;      // built-in scanner mode (set by the page, e.g. the floor app's device setting)
+
+    function open(o) {
+      prime();                 // created during the tap, so the beep is allowed later (iPhone)
       opts = o;
       repeat = makeRepeatGuard();
       show(overlay(), true);
@@ -419,9 +439,26 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       $("scannerCancel").textContent = o.continuous ? "Close" : "Cancel";
       $("scannerTyped").value = "";
       hint("");
-      startCamera();
+      ["scannerVideo", "scannerBox", "scannerSwitch"].forEach(id => show($(id), !hardware));
+      show($("scannerReady"), hardware);
+      if (!hardware) { startCamera(); return; }
+      stopStream();
+      show($("scannerTap"), false);
+      show($("scannerError"), false);
+      status("built-in scanner");
+      // Nothing keeps the focus: the trigger's Enter must not "click" the button that opened this.
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     }
 
-    return { open, close, card, showCard, acceptLocation, acceptBox, acceptLocationOrBox };
+    // A code from the built-in trigger while the scanner is open.
+    function feed(code) { if (opts) handle(String(code), "scanner", false, true); }
+
+    function setHardware(on) {
+      hardware = !!on;
+      if (hardware && opts) { const o = opts; close(); open(o); }    // switched while open: drop the camera
+    }
+
+    return { open, close, card, showCard, feed, setHardware, prime, feedback,
+             isOpen: () => !!opts, hardware: () => hardware, acceptLocation, acceptBox, acceptLocationOrBox };
   })();
 }

@@ -1,5 +1,19 @@
 # Changelog
 
+## Floor app: built-in scanner mode (branch `feature/hardware-scanner-mode`, not deployed)
+
+No migration, no database change, no server change, no new environment variable.
+- For rugged handhelds whose trigger types the code + Enter (e.g. YK927, Android 13, Scan Settings: Output Mode =
+  Simulation Keyboard). Per device setting (stored on the device): a box in the phone setup, and Settings (gear) on the
+  floor Home screen with a trigger test. A trigger scan with the setting never chosen offers to turn it on.
+- Mode ON: no camera anywhere. Every screen takes a trigger scan without a tap: sign-in (badge), Home (search card),
+  the scanner panel, and Add box / Map / Take out / Recount / Move (the step's scanner reopens with the code). Confirm
+  steps (Yes / No) and "Some pcs" don't take scans. A "Ready - press trigger" sign on each step. Same beep, cards, lists;
+  a second scan of the same label says "already in the list".
+- Fast keys + Enter / Tab = a scan; slow typing in style / color / size / pcs fields is left alone. Fast keys typed into
+  a field are taken back out, so a badge never stays in a visible field (and is still never in a URL).
+- Mode OFF: exactly as before (camera). New `app/static/floor_hardware.js`; `scanner.js?v=6` on every page (off by default).
+
 ## Floor app F5: worker sign-in + sessions (branch `feature/worker-signin`, not deployed)
 
 Migration **0013_worker_signin** (add-only): new tables `floor_devices`, `worker_badges`, `worker_pins`, `user_sessions`,

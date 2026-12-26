@@ -261,6 +261,7 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
   function renderAddList(text, tone) {
     const body = $("addBoxBody");
     body.textContent = "";
+    body.dataset.stage = "list";
     if (text) body.appendChild(messageBox(text, tone));
     const n = add.codes.length;
     body.appendChild(el("div", "text-lg font-bold", `Blank labels scanned: ${n}`));
@@ -311,6 +312,7 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
     const n = add.codes.length;
     const body = $("addBoxBody");
     body.textContent = "";
+    body.dataset.stage = "contents";
     const head = el("div", "rounded-2xl bg-slate-800 border border-slate-700 p-4 space-y-1");
     head.appendChild(el("div", "text-xs font-bold uppercase tracking-wider text-orange-400", `Contents of ${n === 1 ? "this box" : `each of these ${n} boxes`}`));
     head.appendChild(el("div", "font-mono text-sm text-slate-300 break-words", add.codes.join(" · ")));
@@ -438,6 +440,7 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
   function renderMapIdle(text, tone) {
     const body = $("mapBody");
     body.textContent = "";
+    body.dataset.stage = "spot";
     body.appendChild(messageBox(text, tone));
     body.appendChild(button("Scan a spot", "w-full " + BIG, scanSpot));
   }
@@ -499,6 +502,7 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
   function renderMapList(errorText) {
     const body = $("mapBody");
     body.textContent = "";
+    body.dataset.stage = "list";
     const head = el("div", "rounded-2xl bg-slate-800 border border-slate-700 p-4 space-y-1");
     head.appendChild(el("div", "text-xs font-bold uppercase tracking-wider text-orange-400", "Spot"));
     head.appendChild(el("div", "text-3xl font-black font-mono", map.spot.code));
@@ -546,6 +550,7 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
     const totals = { boxes: r.data.boxes.length, pcs: r.data.pieces_added };
     const body = $("mapBody");
     body.textContent = "";
+    body.dataset.stage = "confirm";
     body.appendChild(el("div", "text-3xl font-black text-center pt-6", confirmText(map.spot.code, totals)));
     body.appendChild(el("div", "text-center text-slate-300", "The pieces become stock at this spot."));
     body.appendChild(button("Yes, map them", "w-full text-2xl " + BIG, () => applyMap(r.data.plan_hash, totals)));
@@ -563,12 +568,31 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
     if (!r.ok) { renderMapList(detail(r)); return; }
     const body = $("mapBody");
     body.textContent = "";
+    body.dataset.stage = "done";
     body.appendChild(el("div", "text-5xl text-center pt-8", "✓"));
     body.appendChild(el("div", "text-3xl font-black text-center", `Added to ${r.data.code}`));
     body.appendChild(el("div", "text-center text-lg text-slate-300", `${r.data.boxes_mapped} box(es) · ${totals.pcs} pcs`));
     body.appendChild(button("Map another spot", "w-full " + BIG, startMap));
     body.appendChild(button("Home", "w-full " + PLAIN, goHome));
     map.boxes = [];
+  }
+
+  // ------------------------------------------------ built-in scanner mode (floor_hardware.js)
+  // A trigger scan on this screen while its scanner is closed: reopen the step's scanner and hand it the code.
+  function resumeAddBox(code) {
+    if (resumeAction($("addBoxBody").dataset.stage, saving) === "hold") return "hold";
+    if ($("contentGroups")) readGroups();              // keep what was typed in the contents form
+    scanBlanks();
+    window.Scanner.feed(code);
+    return "ok";
+  }
+
+  function resumeMap(code) {
+    const action = resumeAction($("mapBody").dataset.stage, applying);
+    if (action === "hold") return "hold";
+    if (action === "restart" || !map.spot) startMap(); else scanBoxes();
+    window.Scanner.feed(code);
+    return "ok";
   }
 
   // ------------------------------------------------ wiring
@@ -578,6 +602,7 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
   // Shared with floor_more.js (Take out, Recount, Move) and floor.js (the scan card buttons).
   window.FloorKit = { $, el, button, api, detail, toast, messageBox, showScreen, goHome, BIG, PLAIN };
   window.FloorTasks = Object.assign(window.FloorTasks || {}, { startAddBox, startMap });
+  window.FloorTasks.resume = Object.assign(window.FloorTasks.resume || {}, { addBoxScreen: resumeAddBox, mapScreen: resumeMap });
   $("addBoxDone").addEventListener("click", goHome);
   $("mapDone").addEventListener("click", goHome);
 }

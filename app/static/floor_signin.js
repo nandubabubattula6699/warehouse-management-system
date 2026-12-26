@@ -46,6 +46,7 @@ if (typeof document !== "undefined" && document.getElementById("signInScreen")) 
     const PLAIN = "bg-slate-800 border border-slate-700 text-slate-100";
     let worker = null;            // { id, name, idle } of the last sign-in on this page
     let open = true, busy = false, onKey = null;
+    let stage = null;             // what the sign-in screen shows: "choose", "pin", "setup" (a trigger scan is not used there)
     let leaving = null;           // a sign-out still on its way: the next sign-in waits for it
     let lastActivity = Date.now(), lastServer = Date.now();
 
@@ -82,6 +83,7 @@ if (typeof document !== "undefined" && document.getElementById("signInScreen")) 
       const body = $("signInBody");
       body.textContent = "";
       onKey = null;
+      stage = null;
       if (message) {
         const cls = tone === "ok" ? "border-emerald-500 text-emerald-200" : tone === "info" ? "border-slate-600 text-slate-200" : "border-red-500 text-red-200";
         const box = el("div", "rounded-2xl bg-slate-800 border-2 p-4 text-base font-semibold " + cls, message);
@@ -128,9 +130,18 @@ if (typeof document !== "undefined" && document.getElementById("signInScreen")) 
     function choose(data, message, tone) {
       $("signInPhone").textContent = data.device.name;
       const body = draw(message, tone);
-      const scan = button("Scan your badge", "w-full py-8 text-2xl " + BIG, scanBadge);
-      scan.id = "signInScanBtn";
-      body.appendChild(scan);
+      stage = "choose";
+      if (hardwareMode()) {         // built-in scanner: no camera, the trigger reads the badge (floor_hardware.js)
+        const ready = el("div", "w-full rounded-2xl border-2 border-orange-500 bg-black py-8 px-4 text-center space-y-1");
+        ready.id = "signInReady";
+        ready.appendChild(el("div", "text-2xl font-black text-orange-400", "Ready - press trigger"));
+        ready.appendChild(el("div", "text-sm text-slate-300", "Scan your badge with the built-in scanner."));
+        body.appendChild(ready);
+      } else {
+        const scan = button("Scan your badge", "w-full py-8 text-2xl " + BIG, scanBadge);
+        scan.id = "signInScanBtn";
+        body.appendChild(scan);
+      }
       if (data.workers.length) {
         body.appendChild(el("div", "text-center text-sm text-slate-400", "or tap your name and enter your PIN"));
         const grid = el("div", "grid grid-cols-2 gap-3");
@@ -164,6 +175,7 @@ if (typeof document !== "undefined" && document.getElementById("signInScreen")) 
     function pinPad(data, who, message) {
       let pin = "";
       const body = draw(message);
+      stage = "pin";
       body.appendChild(el("div", "text-center text-2xl font-black", who.name));
       const dots = el("div", "text-center text-4xl font-mono tracking-[0.5em] h-12");
       dots.id = "pinDots";
@@ -195,6 +207,7 @@ if (typeof document !== "undefined" && document.getElementById("signInScreen")) 
     function setup(message, tone) {
       $("signInPhone").textContent = "";
       const body = draw(message, tone);
+      stage = "setup";
       body.appendChild(el("div", "text-xl font-black", "This phone is not set up yet"));
       body.appendChild(el("div", "text-sm text-slate-300", "An admin sets it up once. After that, workers sign in here with their badge or PIN."));
       const form = el("form", "flex flex-col gap-3");
@@ -213,6 +226,14 @@ if (typeof document !== "undefined" && document.getElementById("signInScreen")) 
       name.maxLength = 60;
       const username = field("setupUser", "Admin username", "text");
       const password = field("setupPass", "Admin password", "password");
+      // Stored on this device only (floor_hardware.js); changeable later in Settings on the floor Home screen.
+      const hw = el("label", "tap flex items-center gap-3 rounded-xl bg-slate-900 border border-slate-600 px-3");
+      const hwBox = el("input", "w-6 h-6 accent-orange-500");
+      hwBox.type = "checkbox";
+      hwBox.id = "setupHardware";
+      hwBox.checked = hardwareMode() || !!(window.FloorDevice && window.FloorDevice.detected());
+      hw.append(hwBox, el("span", "text-base font-bold", "This device has a built-in scanner (trigger button)"));
+      form.appendChild(hw);
       const go = el("button", "tap w-full rounded-2xl font-black text-lg px-4 " + BIG, "Set up this phone");
       go.type = "submit";
       form.appendChild(go);
@@ -225,11 +246,27 @@ if (typeof document !== "undefined" && document.getElementById("signInScreen")) 
         try { r = await request("/api/floor/device/setup", { name: name.value, username: username.value, password: password.value }); }
         catch (e) { r = { ok: false, text: "No connection. Check the Wi-Fi, then try again." }; }
         busy = false;
-        if (r.ok) options(`Set up as ${r.data.device.name}. Workers can sign in now.`, "ok"); else setup(r.text);
+        if (r.ok) {
+          if (window.FloorDevice) window.FloorDevice.setMode(hwBox.checked ? "hardware" : "camera");
+          options(`Set up as ${r.data.device.name}. Workers can sign in now.`, "ok");
+        } else setup(r.text);
       });
       body.appendChild(form);
       body.appendChild(officeLink());
     }
+
+    function hardwareMode() { return !!(window.FloorDevice && window.FloorDevice.hardware()); }
+
+    // A trigger scan in built-in scanner mode (floor_hardware.js). false = not used (setup form, busy, closed).
+    function scan(code) {
+      if (!open || busy || stage === "setup" || stage === null) return false;
+      const v = acceptBadge(code);
+      if (v.value) badge(v.value); else options(v.hint);
+      return true;
+    }
+
+    // The scanner setting changed: draw the choice again (camera button <-> "press trigger").
+    function refresh() { if (open && stage === "choose" && !busy) options(); }
 
     // ------------------------------------------------ signed in
     function signedIn(next) {
@@ -317,6 +354,6 @@ if (typeof document !== "undefined" && document.getElementById("signInScreen")) 
       else options();
     }
 
-    return { start, required: () => required(SIGNED_OUT), active, visible: () => open };
+    return { start, required: () => required(SIGNED_OUT), active, visible: () => open, scan, refresh };
   })();
 }
