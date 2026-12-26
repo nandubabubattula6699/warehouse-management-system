@@ -19,7 +19,7 @@ async function waitFor(cond, ms = 2000) {
   }
 }
 
-function makeEnv() {
+function makeEnv(fetch) {
   const env = { reads: 0, cameraStarts: 0, tracks: [], text: "R8-S32-L2" };
   const ctx = {};
   class Node {
@@ -65,10 +65,12 @@ function makeEnv() {
     } },
     performance, setTimeout, Promise, isSecureContext: true, console,
   });
+  if (fetch) ctx.fetch = fetch;
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(SRC, ctx);
   env.Scanner = ctx.Scanner;
+  env.fetch = ctx.fetch;
   env.$ = id => find(body, id);
   env.overlayShown = () => env.$("scannerOverlay").style.display !== "none";
   return env;
@@ -93,6 +95,15 @@ test("after a read the overlay closes, the camera and the decode loop stop, onRe
   await sleep(40);
   assert.strictEqual(env.reads, reads, "decode loop stopped");
   assert.strictEqual(out.results.length, 1);
+});
+
+test("no page with the scanner can send a badge code in a URL", async () => {
+  const sent = [];
+  const env = makeEnv(url => { sent.push(url); return Promise.resolve("answer"); });
+  await assert.rejects(env.fetch("/api/styles/W12345678901234567890"), /worker badge/);
+  await assert.rejects(env.fetch({ url: "/api/styles?q=w12345678901234567890" }), /worker badge/);
+  assert.strictEqual(await env.fetch("/api/styles/VDA"), "answer");
+  assert.deepStrictEqual(sent, ["/api/styles/VDA"]);
 });
 
 test("a closed scanner ignores Switch camera, Type it and Cancel", async () => {

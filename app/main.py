@@ -2,6 +2,7 @@ import hmac as _hmac
 import mimetypes
 import os
 from contextlib import asynccontextmanager
+from datetime import timedelta, timezone
 from typing import Optional, List
 
 import httpx
@@ -15,12 +16,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_, distinct
 
+from app import sessions
 from app.database import get_db, require_current_schema, SessionLocal
 from app.gender import gender_label, parse_gender, require_part1
-from app.models import InventoryItem, StockMovement, WarehouseUser
+from app.models import InventoryItem, StockMovement, UserSession, WarehouseUser
 from app.auth import (
-    SESSION_COOKIE_NAME, hash_password, verify_password,
-    get_optional_user, require_user, require_supervisor, require_admin
+    SESSION_COOKIE_NAME, check_password, current_session, hash_password,
+    get_office_user, get_optional_user, is_floor_session, require_user, require_supervisor, require_admin
 )
 from app.inventory_slots import ACTIVE_SLOT_CONFLICT_MESSAGE, ACTIVE_SLOT_INDEX
 from app.location_engine import _norm_coord, build_location_info, seed_locations_if_empty
@@ -162,6 +164,10 @@ from app.boxes_api import router as boxes_router  # noqa: E402  (Boxes / LPN: /b
 app.include_router(boxes_router)
 from app.floor_api import router as floor_router  # noqa: E402  (Floor app: /floor)
 app.include_router(floor_router)
+from app.floor_auth import router as floor_auth_router  # noqa: E402  (Floor sign-in: badge, PIN, phone setup)
+app.include_router(floor_auth_router)
+from app.sessions_api import router as sessions_router  # noqa: E402  (Admin: /sessions, badges, PINs, phones)
+app.include_router(sessions_router)
 
 
 @app.get("/api/health")
@@ -1797,43 +1803,11 @@ class AdminUpdateStatusPayload(BaseModel):
 
 
 @app.post("/api/auth/login")
-def login_user(payload: LoginPayload, response: Response, db: Session = Depends(get_db)):
-    from datetime import datetime
-    import secrets
-    ident = payload.username.strip().lower()
-    user = db.query(WarehouseUser).filter(
-        or_(
-            func.lower(WarehouseUser.username) == ident,
-            func.lower(func.coalesce(WarehouseUser.email, "")) == ident,
-        )
-    ).first()
-
-    if not user or not verify_password(payload.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid username/email or password.")
-
-    if user.is_approved == 0:
-        raise HTTPException(
-            status_code=403,
-            detail="Your account is pending approval. Please ask Admin (Nandu) to grant you access."
-        )
-    if user.is_approved < 0:
-        raise HTTPException(
-            status_code=403,
-            detail="Your access to Warehouse OS has been revoked by the Admin."
-        )
-
-    token = secrets.token_hex(32)
-    user.session_token = token
-    user.last_seen_at = datetime.utcnow()
+def login_user(payload: LoginPayload, request: Request, response: Response, db: Session = Depends(get_db)):
+    """Office login. One session per device (app/sessions.py): logging in here does not sign out other devices."""
+    user = check_password(db, request, payload.username, payload.password)
+    sessions.start(db, request, response, user, "PASSWORD")
     db.commit()
-
-    response.set_cookie(
-        key=SESSION_COOKIE_NAME,
-        value=token,
-        httponly=True,
-        max_age=60 * 60 * 24 * 14,  # 14 days
-        samesite="lax",
-    )
     return {
         "status": "ok",
         "user": {
@@ -1884,26 +1858,29 @@ def signup_user(payload: SignupPayload, db: Session = Depends(get_db)):
 
 @app.post("/api/auth/logout")
 def logout_user(request: Request, response: Response, db: Session = Depends(get_db)):
+    """Ends this device's session only."""
     user = get_optional_user(request, db)
     if user:
-        user.session_token = None
+        user_id = user.id
+        sessions.end(db, UserSession.id == current_session(request).id, "LOGOUT", user_id)
         db.commit()
     response.delete_cookie(SESSION_COOKIE_NAME)
     return {"status": "ok"}
 
 
+def _online_filter():
+    """Sessions with activity in the last 5 minutes."""
+    t = sessions.now()
+    return (*sessions.active_filter(t), UserSession.last_seen_at >= t - timedelta(minutes=5))
+
+
 @app.get("/api/auth/me")
 def get_current_user_info(request: Request, db: Session = Depends(get_db)):
-    from datetime import datetime, timedelta
     user = get_optional_user(request, db)
     if not user:
         raise HTTPException(status_code=401, detail="Not logged in")
 
-    cutoff = datetime.utcnow() - timedelta(minutes=5)
-    online_count = db.query(WarehouseUser).filter(
-        WarehouseUser.is_approved == 1,
-        WarehouseUser.last_seen_at >= cutoff
-    ).count()
+    online_count = db.query(func.count(distinct(UserSession.user_id))).filter(*_online_filter()).scalar()
     pending_count = db.query(WarehouseUser).filter(WarehouseUser.is_approved == 0).count()
 
     return {
@@ -1915,6 +1892,8 @@ def get_current_user_info(request: Request, db: Session = Depends(get_db)):
             "role": user.role,
             "assigned_zone": user.assigned_zone,
         },
+        "session_kind": current_session(request).kind,
+        "idle_minutes": int(sessions.FLOOR_IDLE.total_seconds() // 60) if is_floor_session(request) else None,
         "online_users_count": max(1, online_count),
         "pending_users_count": pending_count,
     }
@@ -1922,8 +1901,12 @@ def get_current_user_info(request: Request, db: Session = Depends(get_db)):
 
 @app.get("/api/admin/users")
 def admin_list_users(admin: WarehouseUser = Depends(require_admin), db: Session = Depends(get_db)):
-    from datetime import datetime, timedelta
-    cutoff = datetime.utcnow() - timedelta(minutes=5)
+    online = {uid for (uid,) in db.query(UserSession.user_id).filter(*_online_filter()).distinct()}
+    seen = dict(db.query(UserSession.user_id, func.max(UserSession.last_seen_at)).group_by(UserSession.user_id).all())
+
+    def last_seen(u):           # UTC, as before; users not signed in since 0013 keep the old column's time
+        t = seen.get(u.id)
+        return t.astimezone(timezone.utc) if t else u.last_seen_at
     users = db.query(WarehouseUser).order_by(WarehouseUser.is_approved.asc(), WarehouseUser.id.asc()).all()
     return [
         {
@@ -1934,8 +1917,8 @@ def admin_list_users(admin: WarehouseUser = Depends(require_admin), db: Session 
             "role": u.role,
             "assigned_zone": u.assigned_zone,
             "is_approved": u.is_approved,
-            "is_online": bool(u.last_seen_at and u.last_seen_at >= cutoff and u.session_token),
-            "last_seen_at": u.last_seen_at.strftime("%Y-%m-%d %H:%M:%S") if u.last_seen_at else None,
+            "is_online": u.is_approved == 1 and u.id in online,
+            "last_seen_at": last_seen(u).strftime("%Y-%m-%d %H:%M:%S") if last_seen(u) else None,
             "created_at": u.created_at.strftime("%Y-%m-%d %H:%M") if u.created_at else None,
         }
         for u in users
@@ -1974,14 +1957,16 @@ def admin_update_user_status(
     admin: WarehouseUser = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
-    u = db.query(WarehouseUser).filter(WarehouseUser.id == user_id).first()
+    from app.floor_auth import end_all_access
+    admin_id = admin.id
+    u = sessions.lock_user(db, user_id)
     if not u:
         raise HTTPException(status_code=404, detail="User not found")
     if u.username == "nandu" and payload.is_approved != 1:
         raise HTTPException(status_code=400, detail="Cannot revoke primary Admin account.")
     u.is_approved = payload.is_approved
     if payload.is_approved != 1:
-        u.session_token = None
+        end_all_access(db, u.id, admin_id)      # every session, the badge and the PIN
     db.commit()
     return {"status": "ok", "id": u.id, "is_approved": u.is_approved}
 
@@ -1997,8 +1982,14 @@ def admin_delete_user(
         raise HTTPException(status_code=404, detail="User not found")
     if u.username == "nandu":
         raise HTTPException(status_code=400, detail="Cannot delete primary Admin account.")
+    name = u.full_name
     db.delete(u)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:          # history is never deleted (foreign keys are RESTRICT)
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"{name} has history (sign-ins or warehouse work), which is never "
+                                                    "deleted. Use Revoke instead: it ends all access.")
     return {"status": "ok"}
 
 
@@ -2219,7 +2210,7 @@ if os.path.exists(static_dir):
 
     @app.get("/login")
     def serve_login_page(request: Request, db: Session = Depends(get_db)):
-        user = get_optional_user(request, db)
+        user = get_office_user(request, db)
         if user:
             return RedirectResponse(url=_safe_next(request.query_params.get("next")) or "/", status_code=302)
         return FileResponse(os.path.join(static_dir, "login.html"))
@@ -2229,6 +2220,8 @@ if os.path.exists(static_dir):
         user = get_optional_user(request, db)
         if not user:
             return RedirectResponse(url="/login", status_code=302)
+        if is_floor_session(request):
+            return RedirectResponse(url="/floor", status_code=302)
         return FileResponse(os.path.join(static_dir, "index.html"))
 
     @app.get("/loc")
@@ -2243,7 +2236,7 @@ if os.path.exists(static_dir):
     def serve_locations_page(request: Request, db: Session = Depends(get_db)):
         """ADMIN or MANAGER. Managers see labels, spots and the layout download; the import, empty-row cleanup,
         linking and unlinking sections are admin-only (hidden in the page and refused by their APIs)."""
-        user = get_optional_user(request, db)
+        user = get_office_user(request, db)
         if not user:
             return RedirectResponse(url="/login?next=/locations", status_code=302)
         if user.role not in ("ADMIN", "MANAGER"):
@@ -2252,7 +2245,7 @@ if os.path.exists(static_dir):
 
     @app.get("/scan-test")
     def serve_scan_test_page(request: Request, db: Session = Depends(get_db)):
-        user = get_optional_user(request, db)
+        user = get_office_user(request, db)
         if not user:
             return RedirectResponse(url="/login?next=/scan-test", status_code=302)
         if user.role != "ADMIN":
@@ -2261,7 +2254,7 @@ if os.path.exists(static_dir):
 
     @app.get("/stock-scan")
     def serve_stock_scan_page(request: Request, db: Session = Depends(get_db)):
-        user = get_optional_user(request, db)
+        user = get_office_user(request, db)
         if not user:
             return RedirectResponse(url="/login?next=/stock-scan", status_code=302)
         if user.role not in ("ADMIN", "MANAGER"):
@@ -2270,7 +2263,7 @@ if os.path.exists(static_dir):
 
     @app.get("/admin/gender")
     def serve_gender_import_page(request: Request, db: Session = Depends(get_db)):
-        user = get_optional_user(request, db)
+        user = get_office_user(request, db)
         if not user:
             return RedirectResponse(url="/login", status_code=302)
         if user.role != "ADMIN":
@@ -2279,7 +2272,7 @@ if os.path.exists(static_dir):
 
     @app.get("/manage")
     def serve_manage_page(request: Request, db: Session = Depends(get_db)):
-        user = get_optional_user(request, db)
+        user = get_office_user(request, db)
         if not user:
             return RedirectResponse(url="/login", status_code=302)
         if user.role != "ADMIN" and user.role != "MANAGER":

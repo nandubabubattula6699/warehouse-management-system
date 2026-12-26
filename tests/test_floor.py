@@ -15,9 +15,14 @@ STATIC = Path(ROOT) / "app" / "static"
 needs_node = pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
 
 
-def test_floor_needs_login_then_returns_to_floor(anon):
+def test_floor_opens_its_own_sign_in_screen_without_a_login(anon, db):
+    """The page holds no data (names come from an API that needs a set-up phone); its sign-in screen covers it."""
+    from tests.conftest import make_user
+    make_user(db, "ana", full_name="Ana Secretname")
     r = anon.get("/floor", follow_redirects=False)
-    assert r.status_code == 302 and r.headers["location"] == "/login?next=/floor"
+    assert r.status_code == 200 and "Secretname" not in r.text
+    assert re.search(r'<section id="signInScreen" class="fixed inset-0 z-40[^>]*background:#111827"', r.text)
+    assert "Not you? Sign out" in r.text and 'id="signOutBtn"' in r.text
 
 
 @pytest.mark.parametrize("who", ["staff", "manager", "admin"])
@@ -82,7 +87,7 @@ def test_every_page_loads_the_new_scanner_version():
     old cached file."""
     for page in STATIC.glob("*.html"):
         for v in re.findall(r"/static/scanner\.js\?v=(\d+)", page.read_text(encoding="utf-8")):
-            assert v == "4", page.name
+            assert v == "5", page.name
 
 
 def test_floor_is_read_only():
@@ -90,7 +95,7 @@ def test_floor_is_read_only():
     the floor endpoints."""
     src = (STATIC / "floor.js").read_text(encoding="utf-8")
     assert not re.search(r"method\s*:", src) and "innerHTML" not in src
-    for api in ("/api/locations/lookup", "/api/boxes/lookup", "/api/styles/", "/api/auth/me"):
+    for api in ("/api/locations/lookup", "/api/boxes/lookup", "/api/styles/"):
         assert api in src
     tasks = (STATIC / "floor_tasks.js").read_text(encoding="utf-8")
     assert "innerHTML" not in tasks
@@ -106,8 +111,31 @@ def test_floor_is_read_only():
                                                              "/api/floor/recount/spot"}
 
 
+def test_sign_in_script_never_puts_a_badge_or_pin_in_a_url():
+    src = (STATIC / "floor_signin.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in src
+    urls = set(re.findall(r'(?:request|send)\("(/api/[^"]+)"', src))
+    assert urls == {"/api/floor/sign-in/options", "/api/floor/sign-in/badge", "/api/floor/sign-in/pin",
+                    "/api/floor/device/setup", "/api/floor/heartbeat", "/api/auth/logout", "/api/auth/me"}
+    assert "request(`" not in src and "send(`" not in src and "?code" not in src
+    assert "innerHTML" not in (STATIC / "sessions.js").read_text(encoding="utf-8")
+
+
+def test_badge_scanned_into_any_search_is_stopped_before_the_request():
+    """floor.js classifies it, loc.js checks before touching the address bar, and both fetch wrappers refuse the URL."""
+    loc = (STATIC / "loc.js").read_text(encoding="utf-8")
+    assert 0 < loc.index("hasWorkerBadge(raw)") < loc.index("history.replaceState")
+    scanner = (STATIC / "scanner.js").read_text(encoding="utf-8")
+    assert "window.fetch = (input, init) => (urlHasBadge(" in scanner
+    client = (STATIC / "auth_client.js").read_text(encoding="utf-8")
+    assert 0 < client.index("/W[0-9]{20}/i.test(url)") < client.index("await originalFetch")
+    for page in ("index.html", "manage.html"):
+        assert "auth_client.js?v=37.1" in (STATIC / page).read_text(encoding="utf-8")
+    assert "/static/loc.js?v=39" in (STATIC / "loc.html").read_text(encoding="utf-8")
+
+
 @needs_node
-@pytest.mark.parametrize("name", ["floor", "floor_tasks", "floor_more", "review_flags", "loc_box"])
+@pytest.mark.parametrize("name", ["floor", "floor_signin", "sessions", "floor_tasks", "floor_more", "review_flags", "loc_box"])
 def test_floor_helpers_js(name):
     r = subprocess.run(["node", "--test", f"tests/js/{name}.test.js"], cwd=ROOT, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr

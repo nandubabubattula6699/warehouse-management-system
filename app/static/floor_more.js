@@ -301,7 +301,8 @@ if (typeof document !== "undefined" && document.getElementById("takeOutScreen") 
   async function askTake() {
     const why = takeOutBlocker(take.list, take.reason, take.order);
     if (why) { renderTake(why, "bad"); return; }
-    const r = await api("/api/floor/take-out/preview", takeBody());
+    let r;
+    try { r = await api("/api/floor/take-out/preview", takeBody()); } catch (e) { renderTake(e.message, "bad"); return; }
     if (!r.ok) { renderTake(detail(r), "bad"); return; }
     const bad = r.data.boxes.filter(b => b.errors.length);
     if (bad.length || !r.data.can_apply) {
@@ -360,7 +361,8 @@ if (typeof document !== "undefined" && document.getElementById("takeOutScreen") 
 
   async function loadRecountSpot(code) {
     recountIdle(`Checking ${code}…`);
-    const r = await api(`/api/floor/recount/spot?code=${encodeURIComponent(code)}`);
+    let r;
+    try { r = await api(`/api/floor/recount/spot?code=${encodeURIComponent(code)}`); } catch (e) { recountIdle(e.message, "bad"); return; }
     if (!r.ok) { recountIdle(detail(r), "bad"); return; }
     rc.spot = r.data.code;
     rc.description = r.data.description;
@@ -551,7 +553,8 @@ if (typeof document !== "undefined" && document.getElementById("takeOutScreen") 
   async function askMove(spot) {
     mv.spot = spot;
     renderMove(`Checking ${spot}…`);
-    const r = await api("/api/floor/move/preview", { code: spot, boxes: mv.boxes.map(b => b.code) });
+    let r;
+    try { r = await api("/api/floor/move/preview", { code: spot, boxes: mv.boxes.map(b => b.code) }); } catch (e) { renderMove(e.message, "bad"); return; }
     if (!r.ok) { renderMove(detail(r), "bad"); return; }
     const bad = r.data.boxes.filter(b => b.errors.length);
     if (bad.length || !r.data.can_apply) {

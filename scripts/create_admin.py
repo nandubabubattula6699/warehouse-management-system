@@ -20,6 +20,7 @@ load_dotenv()
 
 from sqlalchemy import func  # noqa: E402
 
+from app import sessions  # noqa: E402
 from app.auth import hash_password  # noqa: E402
 from app.database import SessionLocal, require_current_schema  # noqa: E402
 from app.models import WarehouseUser  # noqa: E402
@@ -52,6 +53,7 @@ def main() -> int:
             user.role = "ADMIN"
             user.is_approved = 1
             user.session_token = None
+            sessions.end_all(db, user.id, "PASSWORD_RESET", None)
             action = "updated (password reset, sessions cleared)"
         else:
             db.add(WarehouseUser(

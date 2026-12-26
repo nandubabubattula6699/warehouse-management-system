@@ -1,11 +1,11 @@
 """Floor app (/floor): the mobile app for warehouse line workers. Plan: docs/plans/floor-app.md.
 
 F2: the page and its web app manifest; the scanner and search are READ ONLY (existing read-only APIs).
-F3: Add box and Map; F4: Take out, Recount, Move. For floor workers (ADMIN, MANAGER and STAFF; the normal login for
-now, worker sign-in in F5). Logic: app/boxes.py, app/box_stock.py, app/floor_stock.py.
+F3: Add box and Map; F4: Take out, Recount, Move. For floor workers (ADMIN, MANAGER and STAFF).
+F5: worker sign-in by badge or PIN: app/floor_auth.py. Logic: app/boxes.py, app/box_stock.py, app/floor_stock.py.
 Every change is recorded with the logged-in user's name and the time (box events, stock movements).
 
-  GET  /floor                        the floor app (not logged in -> /login?next=/floor)
+  GET  /floor                        the floor app (shows its sign-in screen when nobody is signed in)
   GET  /floor/manifest.webmanifest   "Add to Home Screen": opens /floor full screen (standalone)
   POST /api/floor/add-box            1-100 BLANK boxes + the same lines -> each WAITING with a FILLED event, all or
                                      nothing (no stock movement yet)
@@ -26,13 +26,13 @@ Every change is recorded with the logged-in user's name and the time (box events
 import os
 from typing import Any, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth import get_optional_user, require_supervisor, require_user
+from app.auth import FLOOR_ROLES, require_supervisor, require_user
 from app.database import get_db
 from app.models import WarehouseUser
 from app.schemas import StockScanCounted, StockScanLine
@@ -62,9 +62,8 @@ MANIFEST = {
 
 
 @router.get("/floor", include_in_schema=False)
-def floor_page(request: Request, db: Session = Depends(get_db)):
-    if not get_optional_user(request, db):
-        return RedirectResponse(url="/login?next=/floor", status_code=302)
+def floor_page():
+    """Always the page itself: it holds no data and shows its own sign-in screen (badge, PIN) when nobody is signed in."""
     return FileResponse(os.path.join(STATIC_DIR, "floor.html"), headers={"Cache-Control": "no-cache"})
 
 
@@ -74,9 +73,6 @@ def floor_manifest():
 
 
 # ------------------------------------------------------------------------------------------------- F3: Add box, Map
-FLOOR_ROLES = ("ADMIN", "MANAGER", "STAFF")
-
-
 def require_floor_worker(user: WarehouseUser = Depends(require_user)) -> WarehouseUser:
     """Floor workers: STAFF, and supervisors (ADMIN, MANAGER). Any other role is refused."""
     if (user.role or "").upper() not in FLOOR_ROLES:

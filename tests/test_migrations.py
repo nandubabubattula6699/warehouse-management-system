@@ -22,7 +22,7 @@ from tests.conftest import ROOT, TEST_DB_URL, _ensure_database_exists
 MIGR_DB_URL = urlunsplit(urlsplit(TEST_DB_URL)._replace(path="/warehouse_migrations_test"))
 assert urlsplit(MIGR_DB_URL).path.endswith("_test")  # same local *_test safety rule as conftest
 
-HEAD = "0012"
+HEAD = "0013"
 
 
 def test_models_match_migrated_schema():
@@ -700,3 +700,135 @@ def test_0012_database_rules_for_review_flags(migr_engine):
     r = _alembic("downgrade", "0011", ok=False)
     assert r.returncode != 0 and "Downgrade 0012 refused" in r.stderr
     assert _alembic("current").stdout.split()[0] == "0012"
+
+
+# ---------------------------------------------------------------- 0013: worker sign-in and sessions (add-only)
+SIGN_IN_TABLES = ("floor_devices", "worker_badges", "worker_pins", "user_sessions", "sign_in_failures")
+H = ["%064x" % n for n in range(20)]             # valid SHA-256 shaped hashes
+
+
+def _to_0012_with_data(eng):
+    _to_0010_with_boxes(eng)
+    _alembic("upgrade", "0012")
+    with eng.begin() as conn:
+        conn.execute(text("UPDATE warehouse_users SET session_token = 'old-token', last_seen_at = now()"))
+        conn.execute(text("INSERT INTO review_flags (kind, location_id, expected_pcs, counted_pcs, created_by) "
+                          "SELECT 'RECOUNT', min(id), 20, 5, 1 FROM locations"))
+
+
+def _flags(eng):
+    with eng.connect() as conn:
+        return conn.execute(text("SELECT * FROM review_flags ORDER BY id")).fetchall()
+
+
+def test_0013_changes_no_row_and_round_trips(migr_engine):
+    """0012 (Allbirds lines, Part 2, boxes, a flag, a logged-in user) -> 0013 -> 0012 -> 0013: every row identical."""
+    _to_0012_with_data(migr_engine)
+
+    def everything():
+        return (_all_rows(migr_engine), _box_rows(migr_engine), _line_snapshot(migr_engine), _flags(migr_engine))
+    before = everything()
+    assert before[2] and before[3] and "old-token" in str(before[0])         # there is something to compare
+    for step in ("0013", "0012", "0013"):
+        (_alembic("upgrade", step) if step == "0013" else _alembic("downgrade", step))
+        assert everything() == before, step
+        with migr_engine.connect() as conn:
+            for t in SIGN_IN_TABLES:
+                assert conn.execute(text("SELECT to_regclass(:t) IS NOT NULL"), {"t": t}).scalar() == (step == "0013"), t
+                if step == "0013":
+                    assert conn.execute(text(f"SELECT count(*) FROM {t}")).scalar() == 0, t
+            functions = conn.execute(text(
+                "SELECT count(*) FROM pg_proc WHERE proname IN ('floor_devices_guard', 'worker_badges_guard', "
+                "'worker_pins_guard', 'user_sessions_guard', 'sign_in_failures_append_only')")).scalar()
+            assert functions == (5 if step == "0013" else 0)
+    assert _alembic("current").stdout.split()[0] == "0013"
+
+
+def test_0013_database_rules(migr_engine):
+    _to_0012_with_data(migr_engine)
+    _alembic("upgrade", "0013")
+    refused = lambda sql, match, **p: _refused(migr_engine, sql, match, **p)     # noqa: E731
+    session = ("INSERT INTO user_sessions (user_id, kind, method, badge_id, floor_device_id, token_hash, created_at, "
+               "last_seen_at, expires_at, device) VALUES (1, :k, :m, :b, :d, :h, now(), now(), "
+               "now() + interval '30 minutes', 'x')")
+    pin = "INSERT INTO worker_pins (user_id, pin_hash, created_by) VALUES (1, :p, 1)"
+    with migr_engine.begin() as conn:
+        conn.execute(text("INSERT INTO floor_devices (name, token_hash, created_by) VALUES ('Phone 1', :h, 1)"), {"h": H[1]})
+        conn.execute(text("INSERT INTO worker_badges (user_id, code_hash, created_by) VALUES (1, :h, 1)"), {"h": H[2]})
+        conn.execute(text(pin), {"p": "a" * 97})
+        conn.execute(text(session), dict(k="OFFICE", m="PASSWORD", b=None, d=None, h=H[3]))
+        conn.execute(text(session), dict(k="FLOOR", m="BADGE", b=1, d=1, h=H[4]))
+        conn.execute(text(session), dict(k="FLOOR", m="PIN", b=None, d=1, h=H[5]))
+        conn.execute(text("INSERT INTO sign_in_failures (method, reason, user_id, device) VALUES ('PIN', 'WRONG_PIN', 1, 'x')"))
+
+    # one active phone name / badge / PIN; hashes only, never the secret itself
+    refused("INSERT INTO floor_devices (name, token_hash, created_by) VALUES ('PHONE 1', :h, 1)",
+            "uq_floor_devices_active_name", h=H[6])
+    refused("INSERT INTO floor_devices (name, token_hash, created_by) VALUES (' ', :h, 1)", "ck_floor_devices_name", h=H[6])
+    refused("INSERT INTO worker_badges (user_id, code_hash, created_by) VALUES (1, :h, 1)", "uq_worker_badges_active", h=H[6])
+    refused("INSERT INTO worker_badges (user_id, code_hash, created_by) VALUES (1, 'W12345678901234567890', 1)",
+            "ck_worker_badges_code_hash")
+    refused(pin, "uq_worker_pins_current", p="b" * 97)
+    refused(pin, "ck_worker_pins_pin_hash", p="1234")
+    # sessions: kind, method, phone and badge fit together; tokens are hashes and unique
+    for k, m, b, d, match in (("OFFICE", "PIN", None, None, "ck_user_sessions_method"),
+                              ("FLOOR", "PASSWORD", None, 1, "ck_user_sessions_method"),
+                              ("FLOOR", "PIN", None, None, "ck_user_sessions_method"),
+                              ("OTHER", "PIN", None, 1, "ck_user_sessions_"),
+                              ("FLOOR", "BADGE", None, 1, "ck_user_sessions_badge"),
+                              ("FLOOR", "PIN", 1, 1, "ck_user_sessions_badge")):
+        refused(session, match, k=k, m=m, b=b, d=d, h=H[7])
+    refused(session, "uq_user_sessions_token_hash", k="OFFICE", m="PASSWORD", b=None, d=None, h=H[3])
+    refused(session, "ck_user_sessions_token_hash", k="OFFICE", m="PASSWORD", b=None, d=None, h="plain-token")
+    refused("INSERT INTO user_sessions (user_id, kind, method, token_hash, created_at, last_seen_at, expires_at, device, "
+            "ended_at, end_reason) VALUES (1, 'OFFICE', 'PASSWORD', :h, now(), now(), now() + interval '1 day', 'x', now(), "
+            "'LOGOUT')", "cannot be ended already", h=H[8])
+
+    # a session: only activity (forward) and one final end
+    for change, match in (("user_id = 1, device = 'y'", "only last seen"), ("token_hash = '" + H[9] + "'", "only last seen"),
+                          ("kind = 'FLOOR'", "only last seen"), ("last_seen_at = last_seen_at - interval '1 minute'", "forward"),
+                          ("expires_at = expires_at - interval '1 minute'", "forward"),
+                          ("ended_at = now()", "ck_user_sessions_ended"), ("ended_at = now(), end_reason = 'BORED'",
+                                                                          "ck_user_sessions_end_reason")):
+        refused(f"UPDATE user_sessions SET {change} WHERE id = 1", match)
+    with migr_engine.begin() as conn:
+        conn.execute(text("UPDATE user_sessions SET last_seen_at = last_seen_at + interval '1 minute' WHERE id = 1"))
+        conn.execute(text("UPDATE user_sessions SET ended_at = now(), end_reason = 'LOGOUT', ended_by = 1 WHERE id = 1"))
+    refused("UPDATE user_sessions SET ended_at = NULL, end_reason = NULL, ended_by = NULL WHERE id = 1", "never changes again")
+
+    # PIN: 5 wrong = locked, both or neither; never edited
+    refused("UPDATE worker_pins SET failed_count = 5", "ck_worker_pins_locked")
+    refused("UPDATE worker_pins SET locked_until = now()", "ck_worker_pins_locked")
+    refused("UPDATE worker_pins SET failed_count = 6, locked_until = now()", "ck_worker_pins")
+    refused("UPDATE worker_pins SET pin_hash = repeat('c', 97)", "never edited")
+    with migr_engine.begin() as conn:
+        conn.execute(text("UPDATE worker_pins SET failed_count = 5, locked_until = now() + interval '15 minutes'"))
+        conn.execute(text("UPDATE worker_pins SET failed_count = 0, locked_until = NULL"))
+
+    # phone, badge, PIN: ended once, with who and why; then frozen, and a new one is possible
+    for table in ("floor_devices", "worker_badges", "worker_pins"):
+        refused(f"UPDATE {table} SET ended_at = now(), ended_by = 1, end_reason = ' '", f"ck_{table}_ended")
+        refused(f"UPDATE {table} SET ended_at = now(), end_reason = 'x'", f"ck_{table}_ended")
+        with migr_engine.begin() as conn:
+            conn.execute(text(f"UPDATE {table} SET ended_at = now(), ended_by = 1, end_reason = 'lost'"))
+        refused(f"UPDATE {table} SET ended_at = NULL, ended_by = NULL, end_reason = NULL", "never changes again")
+    refused("UPDATE worker_badges SET code_hash = :h", "never changes again", h=H[10])
+    with migr_engine.begin() as conn:
+        conn.execute(text("INSERT INTO worker_badges (user_id, code_hash, created_by) VALUES (1, :h, 1)"), {"h": H[11]})
+        conn.execute(text(pin), {"p": "b" * 97})
+        conn.execute(text("INSERT INTO floor_devices (name, token_hash, created_by) VALUES ('Phone 1', :h, 1)"), {"h": H[12]})
+    refused("UPDATE worker_badges SET code_hash = :h WHERE ended_at IS NULL", "only be ended", h=H[13])
+    refused("UPDATE floor_devices SET name = 'Phone 2' WHERE ended_at IS NULL", "only be removed")
+
+    # history is never deleted, and neither are its users
+    for table in SIGN_IN_TABLES:
+        refused(f"DELETE FROM {table}", "never deleted|append-only")
+        refused(f"TRUNCATE {table} CASCADE", "never deleted|append-only")
+    refused("UPDATE sign_in_failures SET reason = 'NO_PIN'", "append-only")
+    refused("INSERT INTO sign_in_failures (method, reason, device) VALUES ('GUESS', 'WRONG_PIN', 'x')", "ck_sign_in_failures_method")
+    refused("INSERT INTO sign_in_failures (method, reason, device) VALUES ('PIN', 'OTHER', 'x')", "ck_sign_in_failures_reason")
+    refused("DELETE FROM warehouse_users", "foreign key")
+
+    r = _alembic("downgrade", "0012", ok=False)
+    assert r.returncode != 0 and "Downgrade 0013 refused" in r.stderr and "3 in user_sessions" in r.stderr
+    assert _alembic("current").stdout.split()[0] == "0013"

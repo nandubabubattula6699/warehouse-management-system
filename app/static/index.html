@@ -58,6 +58,11 @@
           <span class="hidden md:inline">Give Access</span>
         </button>
 
+        <a id="headerSessionsBtn" href="/sessions" class="admin-only-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border border-[#3b669b] transition" title="Who is signed in where, login history, worker badges, PINs and floor phones">
+          <span>🔑</span>
+          <span class="hidden md:inline">Sessions</span>
+        </a>
+
         <button onclick="openModal('movementModal')" class="admin-only-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white border border-[#3b669b] px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition" title="Stock Movement Audit Trail">
           <span>📜</span>
           <span class="hidden md:inline">Audit</span>
@@ -609,6 +614,6 @@
 
   <script src="/static/app.js?v=37.2"></script>
   <script src="/static/review_flags.js?v=1"></script>
-  <script src="/static/auth_client.js?v=37.0"></script>
+  <script src="/static/auth_client.js?v=37.1"></script>
 </body>
 </html>

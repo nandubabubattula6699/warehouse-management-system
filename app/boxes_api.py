@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth import get_optional_user, require_supervisor, require_user
+from app.auth import get_office_user, require_supervisor, require_user
 from app.database import get_db
 from app.models import WarehouseUser
 
@@ -78,7 +78,7 @@ def _specs(payload: LabelBoxesPayload) -> list:
 
 @router.get("/boxes", include_in_schema=False)
 def boxes_page(request: Request, db: Session = Depends(get_db)):
-    user = get_optional_user(request, db)
+    user = get_office_user(request, db)
     if not user:
         return RedirectResponse(url="/login?next=/boxes", status_code=302)
     if user.role not in ("ADMIN", "MANAGER"):
@@ -88,7 +88,7 @@ def boxes_page(request: Request, db: Session = Depends(get_db)):
 
 @router.get("/move", include_in_schema=False)
 def move_page(request: Request, db: Session = Depends(get_db)):
-    user = get_optional_user(request, db)
+    user = get_office_user(request, db)
     if not user:
         return RedirectResponse(url="/login?next=/move", status_code=302)
     if user.role not in ("ADMIN", "MANAGER"):

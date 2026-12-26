@@ -61,7 +61,7 @@ def _undefined_calls(code):
     return called - defined - guarded - KEYWORDS - BROWSER
 
 
-@pytest.mark.parametrize("page", ["index.html", "manage.html", "floor.html"])
+@pytest.mark.parametrize("page", ["index.html", "manage.html", "floor.html", "sessions.html"])
 def test_page_calls_only_functions_it_loads(page):
     assert sorted(_undefined_calls(_page_code(page))) == []
 

@@ -1,5 +1,25 @@
 # Changelog
 
+## Floor app F5: worker sign-in + sessions (branch `feature/worker-signin`, not deployed)
+
+Migration **0013_worker_signin** (add-only): new tables `floor_devices`, `worker_badges`, `worker_pins`, `user_sessions`,
+`sign_in_failures`; no existing row changes. DB guards: never deleted; a session, badge, PIN or phone can only be ended
+once. Downgrade refuses once anybody has signed in. No new environment variable.
+**Everyone logs in once after the deploy** (the old `warehouse_users.session_token` is not read any more; the column stays).
+Steps: `docs/f5-deploy-checklist.md`.
+- /floor has its own sign-in screen: scan a badge (camera or Bluetooth), or tap a name + 4-digit PIN. Only on phones an
+  admin set up once, on the phone. 5 wrong PINs -> locked 15 min. Signed out after 30 min without a tap, 12 h at most. The
+  same worker goes on with the same list; another worker starts clean. "Not you? Sign out" at the top.
+- A badge / PIN sign-in has floor rights only, also for managers and admins. The office login works on /floor as before.
+- One session per device: a login no longer signs out the user's other devices; Logout ends this device only. Office
+  sessions end after 14 days (now checked by the server too). Only token hashes are stored.
+- New admin screen **Sessions** (/sessions): active sessions (Sign out / Sign out everywhere), login history, failed
+  sign-ins (never what was typed), badges (print, reprint, revoke), PINs (new PIN, shown once), phones.
+- Badges print on 4x2 by default; Avery 6240 is an option with a "tight, test-print first" warning. The code is not printed
+  as text and exists only on the label (hash stored), so printing again always makes a new badge.
+- A badge code scanned or typed into a search is caught in the browser: no request, nothing in a URL.
+- Revoke access also ends the user's sessions, badge and PIN. A user with history cannot be deleted (clear message).
+
 ## Floor app F4: Take out, Recount, Move + review flags (branch `feature/floor-takeout-recount-move`, not deployed)
 
 Migration **0012_review_flags** (add-only): new table `review_flags`; no existing row changes. DB guard: never

@@ -48,6 +48,26 @@ function acceptLocationOrBox(text) {
     ? { value: code } : { hint: "Scan a location label or a box label." };
 }
 
+// Worker badges (app/floor_auth.py BADGE_RE): "W" + 20 digits. A badge works like a password: it is only ever sent in a
+// POST body by the sign-in screen. hasWorkerBadge also finds one inside other text (scanned onto a half-typed search).
+const BADGE_PATTERN = /^W[0-9]{20}$/;
+
+function hasWorkerBadge(text) {
+  return /W[0-9]{20}/i.test(String(text || "").replace(/[\s-]+/g, ""));
+}
+
+function acceptBadge(text) {
+  const code = String(text || "").trim().toUpperCase();
+  return BADGE_PATTERN.test(code) ? { value: code } : { hint: "That is not a worker badge." };
+}
+
+// Does a URL carry a badge code (plain or %-encoded)?
+function urlHasBadge(url) {
+  let text = String(url || "");
+  try { text = decodeURIComponent(text); } catch (e) { /* not encoded text: check it as it is */ }
+  return hasWorkerBadge(text);
+}
+
 // zxing-wasm result -> the names used in this app.
 function formatName(format, symbologyIdentifier) {
   if (format === "Code128") return symbologyIdentifier === "]C1" ? "GS1-128" : "Code 128";
@@ -116,13 +136,21 @@ function describeCameraError(err, env) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { LOCATION_PATTERN, BOX_PATTERN, normalizeScanText, acceptLocation, acceptBox, acceptLocationOrBox,
+  module.exports = { LOCATION_PATTERN, BOX_PATTERN, BADGE_PATTERN, hasWorkerBadge, acceptBadge, urlHasBadge, normalizeScanText, acceptLocation, acceptBox, acceptLocationOrBox,
                      formatName, scanBoxRect, makeConfirmer, makeRepeatGuard, nextCamera, describeCameraError, CONFIRM_MS,
                      REPEAT_MS, SCANNER_VENDOR };
 }
 
 // ---------------------------------------------------------------- browser part
 if (typeof window !== "undefined" && typeof document !== "undefined") {
+  // Last line of defence on every page with the scanner: no request may carry a badge code in its URL (URLs are logged).
+  if (typeof window.fetch === "function") {
+    const plainFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => (urlHasBadge((input && input.url) || input)
+      ? Promise.reject(new Error("That is a worker badge. Nothing was looked up."))
+      : plainFetch(input, init));
+  }
+
   window.Scanner = (function () {
     let decoderReady = null;   // promise: script + WASM loaded once per page
     let audioCtx = null;

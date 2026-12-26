@@ -128,6 +128,7 @@ async function lookup(raw) {
   const code = codeFrom(raw);
   show("message", false);
   if (!code) return;
+  if (hasWorkerBadge(raw)) return fail("That is a worker badge, not a label. It was not looked up.");   // never in a URL
   if (window.location.pathname !== `/loc/${code}`) history.replaceState(null, "", `/loc/${encodeURIComponent(code)}`);
   const isBox = BOX_RE.test(code);
   const url = isBox ? `/api/boxes/lookup?q=${encodeURIComponent(code)}` : `/api/locations/lookup?q=${encodeURIComponent(code)}`;
