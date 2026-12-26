@@ -48,7 +48,7 @@ EVENT_TEXT = {
 }
 TAKE_OUT_LABELS = tuple(TAKE_OUT_REASONS.values())
 _TAKE_OUT_NOTE = re.compile(r"\((\d+) pcs\): (" + "|".join(re.escape(x) for x in TAKE_OUT_LABELS) +
-                            r")(?:, order (.*?))?\. ", re.S)
+                            r")(?:, order (.*?))?\. (.*)$", re.S)
 
 WHO = "coalesce(nullif(btrim(u.full_name), ''), u.username)"
 # a user name as written to stock_movements.staff_name (app/main.py _actor_name) -> that user, when only one has it
@@ -573,3 +573,78 @@ def _summary_lines(s: dict):
     yield "Boxes found", s["recounts"]["boxes_found"]
     yield "Review flags opened", s["review_flags"]["opened"]
     yield "Review flags reviewed", s["review_flags"]["reviewed"]
+
+
+# ================================================================================================= one box's story
+STORY_SHOWN = 3                       # the card shows the newest few; "Full history" shows them all
+USED_UP = "This box number is used up and never used again."
+
+
+def _when(at: Optional[str]) -> str:
+    return at or ""
+
+
+def _story_text(r: dict) -> str:
+    ev, pcs, frm, to = r["event"], r["pcs"], r["from_spot"], r["to_spot"]
+    what = f"{pcs} pcs" + (f": {r['contents']}" if r["contents"] else "")
+    if ev in ("EMPTIED", "CONTENTS_CHANGED"):
+        reason, order, taken = r["reason"], r["order"], r["taken"]
+        parts = ["Taken out (whole box)" if ev == "EMPTIED" else "Some pcs taken out", reason or "",
+                 f"Order/PO {order}" if order else "", f"from {frm}" if frm else "",
+                 f"{pcs} pcs" + (f": {taken}" if taken else "")]
+        if ev == "CONTENTS_CHANGED" and r["contents"]:
+            parts.append(f"left in the box: {r['contents']}")
+    else:
+        parts = {
+            "BLANK_CREATED": ["Blank label made"],
+            "LABEL_PRINTED": ["Printed"],
+            "REPRINTED": ["Reprinted", r["note"] or ""],
+            "LABELLED": [f"Labelled at {to}" if to else "Labelled", what],
+            "FILLED": ["Filled", what],
+            "MAPPED": [f"Mapped to {to}" if to else "Mapped", what],
+            "MOVED": [f"Moved {frm or '?'} -> {to or '?'}", what],
+            "COUNTED": [f"Counted at {to}" if to else "Counted"],
+            "MISSING": [f"Missing: not found when {to} was counted" if to else "Missing"],
+            "FOUND": [f"Found at {to}" if to else "Found", f"was at {frm}" if frm else ""],
+            "VOIDED": ["Voided", r["note"] or ""],
+        }.get(ev, [EVENT_TEXT.get(ev, ev), r["note"] or ""])
+    parts += [f"by {r['who']}", f"on {r['device']}" if r["device"] else ""]
+    return " · ".join(p for p in parts if p)
+
+
+def box_story(db: Session, box_id: int) -> dict:
+    """READ ONLY. Every event of one box, oldest first, in California time, in plain words: who, when, where, what,
+    pcs, take-out reason / order, the device when known. For an EMPTY box: who took it out, when, why, from where."""
+    rows = _rows(db, (
+        "SELECT e.id, e.event, e.note, to_char(e.created_at AT TIME ZONE :tz, 'YYYY-MM-DD HH24:MI') AS at, "
+        f"{WHO} AS who, lf.code AS from_spot, lt.code AS to_spot, {BOX_PCS} AS pcs, "
+        "(SELECT string_agg(x.style || ' ' || x.color || ' ' || x.size || ' x ' || x.qty, ', ' ORDER BY x.line_no) "
+        f"{LINES_AFTER}) AS contents, {device_sql('e.created_by', 'e.created_at')} AS device "
+        "FROM box_events e JOIN warehouse_users u ON u.id = e.created_by "
+        "LEFT JOIN locations lf ON lf.id = e.from_location_id LEFT JOIN locations lt ON lt.id = e.to_location_id "
+        "WHERE e.box_id = :b ORDER BY e.created_at, e.id"), {"b": box_id, "tz": TZ})
+    story = []
+    for r in rows:
+        r["reason"] = r["order"] = r["taken"] = None
+        if r["event"] in ("EMPTIED", "CONTENTS_CHANGED"):
+            m = _TAKE_OUT_NOTE.search(r["note"] or "")
+            if m:
+                r["reason"], r["order"] = m.group(2), (m.group(3) or "").strip() or None
+                r["taken"] = (m.group(4) or "").strip() or None
+        story.append({"event": r["event"], "label": EVENT_TEXT.get(r["event"], r["event"]), "at": _when(r["at"]),
+                      "by": r["who"], "device": r["device"], "from": r["from_spot"], "to": r["to_spot"],
+                      "pcs": r["pcs"], "reason": r["reason"], "order": r["order"], "text": _story_text(r)})
+    return {"story": story, "time_zone": TZ}
+
+
+def used_up(story: list) -> dict:
+    """The EMPTY box's banner: the take-out that emptied it, in plain words."""
+    last = next((e for e in reversed(story) if e["event"] == "EMPTIED"), None)
+    if not last:
+        return {"text": None, "note": USED_UP}
+    parts = [f"Taken out by {last['by']}", last["at"], last["reason"] or "",
+             f"Order/PO {last['order']}" if last["order"] else "", f"from {last['from']}" if last["from"] else "",
+             f"{last['pcs']} pcs"]
+    return {"text": " · ".join(p for p in parts if p), "note": USED_UP, "by": last["by"], "at": last["at"],
+            "reason": last["reason"], "order": last["order"], "from": last["from"], "pcs": last["pcs"],
+            "device": last["device"]}

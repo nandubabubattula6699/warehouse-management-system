@@ -50,6 +50,7 @@
         <div id="boxCode" class="text-3xl font-black font-mono text-amber-400"></div>
         <div id="boxState" class="text-xs font-bold uppercase"></div>
       </div>
+      <div id="boxUsedUp" class="rounded-xl border-2 border-red-500 bg-red-950/40 px-3 py-2 space-y-1" hidden></div>
       <div id="boxWhere" class="text-sm text-slate-300"></div>
       <div id="boxHead" class="text-lg font-black text-white"></div>
       <div id="boxCheck" class="text-sm text-amber-300 space-y-1" hidden></div>
@@ -63,8 +64,9 @@
         </table>
       </div>
       <div>
-        <h2 class="text-xs font-bold uppercase text-slate-300 mb-1">Last events</h2>
+        <h2 class="text-xs font-bold uppercase text-slate-300 mb-1">History (California time, newest last)</h2>
         <div id="boxEvents" class="space-y-1 text-xs text-slate-300"></div>
+        <button type="button" id="boxHistoryBtn" class="mt-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-lg text-xs font-semibold" hidden>Full history</button>
       </div>
     </section>
 
@@ -72,6 +74,6 @@
   </main>
 
   <script src="/static/scanner.js?v=6"></script>
-  <script src="/static/loc.js?v=39"></script>
+  <script src="/static/loc.js?v=40"></script>
 </body>
 </html>

@@ -17,7 +17,13 @@ No migration, no database change, no new environment variable. Read only: the re
 - Device: nothing records it per action, so it is the sign-in that person had open at that moment (floor phone name,
   else e.g. "iPhone · Safari"); two open sign-ins on different devices = "More than one device"; none = empty.
 - Download (.xlsx): Summary, Spots, Boxes, Movements, People, same filters (100,000 rows per sheet at most).
-- Tests: tests/test_activity.py, tests/js/activity.test.js; activity.html added to the static-pages check.
+- Box card (floor scanner and office Lookup, /api/boxes/lookup): the box's whole story from box_events, oldest first,
+  California time, plain words: printed, filled (lines + pcs), mapped (spot), moved (from -> to), counted / missing /
+  found, taken out (reason, Order/PO, from which spot, pcs) and some pcs taken out, voided; who, and the device when
+  known. The card shows the newest 3; "Full history" shows all. An EMPTY box says at the top: "Taken out by NAME ·
+  DATE TIME · REASON · Order/PO X · from SPOT · N pcs" and "This box number is used up and never used again".
+  floor.js v=6, loc.js v=40.
+- Tests: tests/test_activity.py, tests/js/activity.test.js; activity.html added to the static-pages check. Box story: tests/test_box_story.py, tests/js/box_story.test.js; loc.html added to the static-pages check.
 
 ## Floor app: built-in scanner mode (branch `feature/hardware-scanner-mode`, not deployed)
 

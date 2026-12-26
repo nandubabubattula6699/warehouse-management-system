@@ -48,6 +48,18 @@ function boxHead(summary) {
   return summary.mixed ? `MIXED · ${summary.line_count} lines` : `${summary.style} · ${summary.color}`;
 }
 
+// A box's story (server: app/activity.py box_story): the newest few, or all of them; the EMPTY box's banner.
+function boxStoryView(data, full) {
+  const story = data.story || [];
+  const shown = full ? story : story.slice(-(data.story_shown || 3));
+  return {
+    banner: data.used_up ? [data.used_up.text, data.used_up.note].filter(Boolean) : [],
+    lines: shown.map(e => `${e.at} · ${e.text}`),
+    total: story.length,
+    hidden: story.length - shown.length,
+  };
+}
+
 function sizesText(summary) {
   return `${summary.size_parts.join(" · ")}  (total ${summary.total} pcs)`;
 }
@@ -112,16 +124,25 @@ function renderBox(data) {
     tr.appendChild(cell("td", "text-right font-bold", l.qty));
     lines.appendChild(tr);
   });
-  const events = document.getElementById("boxEvents");
-  events.textContent = "";
-  (data.events || []).forEach(e => {
-    const when = e.at ? new Date(e.at).toLocaleString() : "";
-    const where = [e.from ? `from ${e.from}` : "", e.to ? `to ${e.to}` : ""].filter(Boolean).join(" ");
-    events.appendChild(cell("div", "", [when, e.event.replace("_", " "), where, e.by ? `by ${e.by}` : "", e.note || ""]
-      .filter(Boolean).join(" · ")));
-  });
+  const banner = document.getElementById("boxUsedUp");
+  banner.textContent = "";
+  boxStoryView(data, false).banner.forEach((t, i) => banner.appendChild(cell("div", i ? "text-sm text-red-200" : "text-sm font-black text-white", t)));
+  show("boxUsedUp", !!data.used_up);
+  renderStory(data, false);
   show("result", false);
   show("boxResult", true);
+}
+
+function renderStory(data, full) {
+  const view = boxStoryView(data, full);
+  const events = document.getElementById("boxEvents");
+  events.textContent = "";
+  view.lines.forEach(t => events.appendChild(cell("div", "", t)));
+  if (!view.total) events.appendChild(cell("div", "text-slate-500", "No history recorded."));
+  const btn = document.getElementById("boxHistoryBtn");
+  btn.textContent = full ? "Show less" : `Full history (${view.total})`;
+  btn.onclick = () => renderStory(data, !full);
+  show("boxHistoryBtn", full || view.hidden > 0);
 }
 
 async function lookup(raw) {
@@ -143,7 +164,7 @@ async function lookup(raw) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { codeFrom, boxWhereText, boxHead };
+  module.exports = { codeFrom, boxWhereText, boxHead, boxStoryView };
 }
 
 if (typeof document !== "undefined") {

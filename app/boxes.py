@@ -186,6 +186,10 @@ def box_view(db: Session, box: Box, with_events: bool = True) -> dict:
         d["events"] = [{"event": e.event, "at": e.created_at.isoformat() if e.created_at else None,
                         "by": names.get(e.created_by), "from": codes.get(e.from_location_id),
                         "to": codes.get(e.to_location_id), "note": e.note} for e in evs]
+        from app.activity import STORY_SHOWN, box_story, used_up   # read only; here to avoid an import loop
+        d.update(box_story(db, box.id), story_shown=STORY_SHOWN)
+        if box.state == "EMPTY":
+            d["used_up"] = used_up(d["story"])
     return d
 
 
