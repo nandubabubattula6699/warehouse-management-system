@@ -83,3 +83,12 @@ def test_header_scripts_and_hook():
 def test_desktop_header_node():
     r = subprocess.run(["node", "--test", "tests/js/desktop_header.test.js"], cwd=ROOT, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_brand_card_without_size_line():
+    """The blue ALEXANDER WAREHOUSE card keeps logo, name, green dot and Live WMS; the size line is gone."""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    card = html[html.index("<!-- Alexander Warehouse Brand Identity Banner -->"):html.index("<!-- 1. Search Box")]
+    assert "50,000+" not in card and "Sq Ft" not in card
+    for kept in ("/static/favicon.svg", "Alexander Warehouse", "bg-emerald-400", "Live WMS"):
+        assert kept in card, kept
