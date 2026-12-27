@@ -297,7 +297,8 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
   }
 
   function readGroups() {
-    add.groups = [...document.querySelectorAll("#contentGroups [data-group]")].map(div => ({
+    add.groups = [...document.querySelectorAll("#contentGroups [data-group]")].map((div, gi) => ({
+      warn: (add.groups[gi] || {}).warn,                     // Photo: values that are not one of ours
       style: div.querySelector('[data-f="style"]').value,
       color: div.querySelector('[data-f="color"]').value,
       sizes: [...div.querySelectorAll("[data-size-row]")].map(row => ({
@@ -325,13 +326,16 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
       div.dataset.group = String(gi);
       const top = el("div", "flex justify-between items-center");
       top.appendChild(el("span", "text-sm font-bold text-slate-300", add.groups.length > 1 ? `Style / color ${gi + 1}` : "Style / color"));
+      const right = el("div", "flex items-center gap-2");
+      right.appendChild(photoButton(gi));
       if (add.groups.length > 1) {
         const x = el("button", "w-11 h-11 rounded-xl bg-slate-700 text-xl font-black", "×");
         x.type = "button";
         x.setAttribute("aria-label", `Remove style ${gi + 1}`);
         x.addEventListener("click", () => { readGroups(); add.groups.splice(gi, 1); renderContents(); });
-        top.appendChild(x);
+        right.appendChild(x);
       }
+      top.appendChild(right);
       div.appendChild(top);
       const sc = el("div", "grid grid-cols-2 gap-2");
       [["style", "Style"], ["color", "Color"]].forEach(([f, label]) => {
@@ -340,6 +344,7 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
         const i = input("text-xl", g[f]);
         i.dataset.f = f;
         l.appendChild(i);
+        if (window.FloorPhoto) markPhotoWarning(l, i, g.warn, f);
         sc.appendChild(l);
       });
       div.appendChild(sc);
@@ -393,6 +398,44 @@ if (typeof document !== "undefined" && document.getElementById("addBoxScreen")) 
     body.appendChild(button("Back to the list", "w-full " + PLAIN, () => { readGroups(); renderAddList(); }));
     const first = wrap.querySelector("input");
     if (first && !first.value) first.focus();
+  }
+
+  // ------------------------------------------------ Photo (floor_photo.js): fills ONLY Style and Color of one block
+  function photoButton(gi) {
+    const b = el("button", "h-11 px-3 rounded-xl bg-slate-700 text-base font-black", "📷 Photo");
+    b.type = "button";
+    b.dataset.photo = String(gi);
+    b.setAttribute("aria-label", "Photo: read style and color from the carton");
+    if (!window.FloorPhoto) { b.style.display = "none"; return b; }
+    b.addEventListener("click", async () => {
+      readGroups();
+      const r = await window.FloorPhoto.take(on => { b.disabled = on; b.textContent = on ? "Reading…" : "📷 Photo"; });
+      if (!r) return;                                        // no photo taken: nothing changes
+      readGroups();
+      if (!r.ok) { renderContents(r.message); return; }
+      const g = add.groups[gi];
+      if (!g) return;
+      if (r.style) g.style = r.style;
+      if (r.color) g.color = r.color;
+      g.warn = r.warn;
+      renderContents();
+    });
+    return b;
+  }
+
+  // Yellow field + "not one of your styles - check" while it still holds the value the photo read.
+  function markPhotoWarning(label, field, warn, f) {
+    const note = el("span", "text-sm font-bold text-yellow-300", PHOTO_NOT_OURS);
+    label.appendChild(note);
+    const update = () => {
+      const on = photoWarned(warn, f, field.value);
+      field.classList.toggle("border-yellow-400", on);
+      field.classList.toggle("bg-yellow-900", on);
+      field.dataset.photoWarn = on ? "1" : "0";
+      note.style.display = on ? "" : "none";
+    };
+    field.addEventListener("input", update);
+    update();
   }
 
   let saving = false;

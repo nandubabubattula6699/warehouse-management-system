@@ -1,5 +1,17 @@
 # Changelog
 
+## Floor app: Add box "Photo" button (branch `feature/photo-button`, not deployed)
+
+No migration, no database change. New environment variable ANTHROPIC_API_KEY (optional; without it the button says
+"Photo not available - type style and color"). New package: anthropic.
+- Add box -> contents form: a "Photo" button at the top right of each Style / Color block. One photo of the carton
+  (phone camera, closes right away) -> POST /api/floor/photo-style -> Claude (claude-haiku-5-5, vision, strict JSON)
+  reads style and color only -> those two fields are filled. Sizes and pcs stay as typed; nothing is saved until Save.
+- A style or color that is not one of ours (Part 2 stock rows or box lines) shows its field yellow: "not one of your
+  styles - check". Values that do not look like a style / color are dropped, never invented.
+- The photo is not stored or logged; the key is never sent to the browser or logged. No key, an error, a refusal or
+  more than 10 seconds -> "Photo not available - type style and color".
+
 ## Office report: Activity (branch `feature/activity-report`, not deployed)
 
 No migration, no database change, no new environment variable. Read only: the report only runs SELECT queries.

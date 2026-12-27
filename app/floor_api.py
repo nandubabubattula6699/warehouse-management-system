@@ -7,6 +7,7 @@ Every change is recorded with the logged-in user's name and the time (box events
 
   GET  /floor                        the floor app (shows its sign-in screen when nobody is signed in)
   GET  /floor/manifest.webmanifest   "Add to Home Screen": opens /floor full screen (standalone)
+  POST /api/floor/photo-style        Add box "Photo": style + color read by Claude (fills 2 fields, saves nothing)
   POST /api/floor/add-box            1-100 BLANK boxes + the same lines -> each WAITING with a FILLED event, all or
                                      nothing (no stock movement yet)
   GET  /api/floor/spot?code=         Map step 1: an active storage spot and what is there now (read only)
@@ -125,6 +126,19 @@ def floor_add_box(payload: AddBoxPayload, db: Session = Depends(get_db),
     lines = [ln.model_dump() for ln in payload.lines]
     codes = list(payload.codes) + ([payload.code] if payload.code else [])
     return {"status": "ok", **_commit(db, lambda: fill_blank_boxes(db, codes, lines, user.id), "box")}
+
+
+class PhotoPayload(BaseModel):
+    """One photo of a carton, base64 (no data: prefix). Used for this request only, never stored."""
+    image: str = Field(..., max_length=7_000_000)
+    media_type: str = Field("image/jpeg", max_length=30)
+
+
+@router.post("/api/floor/photo-style", dependencies=[Depends(require_floor_worker)])
+def floor_photo_style(payload: PhotoPayload, db: Session = Depends(get_db)):
+    """Add box: style + color from a carton photo (app/photo_ai.py). Read only; the worker still checks and saves."""
+    from app.photo_ai import read_style_color
+    return read_style_color(db, payload.image, payload.media_type)
 
 
 @router.get("/api/floor/spot", dependencies=[Depends(require_floor_worker)])
