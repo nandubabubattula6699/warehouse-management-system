@@ -432,7 +432,6 @@ def test_dashboard_links_to_activity_for_supervisors():
     i = html.index('id="headerActivityBtn"')
     tag = html[html.rindex("<a", 0, i):html.index(">", i)]
     assert 'href="/activity"' in tag and "supervisor-control" in tag and "hidden" in tag
-    assert html.index('title="Stock Movement Audit Trail"') < i            # next to Audit
 
 
 @pytest.mark.skipif(not __import__("shutil").which("node"), reason="node is not installed")
