@@ -92,3 +92,10 @@ def test_brand_card_without_size_line():
     assert "50,000+" not in card and "Sq Ft" not in card
     for kept in ("/static/favicon.svg", "Alexander Warehouse", "bg-emerald-400", "Live WMS"):
         assert kept in card, kept
+
+
+def test_header_spacing():
+    """About 14px between the header items (gap-3.5) and about 24px before the user menu (14 + ml-2.5 = 10)."""
+    h = header()
+    assert 'id="headerNav" class="flex items-center gap-3.5 whitespace-nowrap' in h
+    assert 'id="headerUserMenu" class="relative ml-2.5"' in h

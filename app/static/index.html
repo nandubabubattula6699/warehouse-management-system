@@ -28,7 +28,7 @@
       </div>
 
       <!-- Right Controls -->
-      <nav id="headerNav" class="flex items-center gap-2 whitespace-nowrap text-xs" aria-label="Main">
+      <nav id="headerNav" class="flex items-center gap-3.5 whitespace-nowrap text-xs" aria-label="Main">
         <a id="headerSpotsBtn" href="/locations" class="supervisor-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs border border-[#3b669b] transition" title="Part 2 spots: print location labels, add spots, switch spots off / on, download the layout">Spots</a>
 
         <a id="headerBoxesBtn" href="/boxes" class="supervisor-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs border border-[#3b669b] transition" title="Give the boxes on a Part 2 shelf their box number (LPN) and print box labels (4x2 or Avery 6240)">Label boxes</a>
@@ -57,7 +57,7 @@
         </div>
 
         <!-- Signed-in user (filled by auth_client.js -> DesktopHeader.setUser) -->
-        <div id="headerUserMenu" class="relative" data-dd style="display:none">
+        <div id="headerUserMenu" class="relative ml-2.5" data-dd style="display:none">
           <button type="button" id="headerUserMenuBtn" data-dd-trigger aria-haspopup="true" aria-expanded="false" aria-controls="headerUserMenuList" class="flex items-center gap-1.5 text-white font-semibold pl-1 pr-2 py-1 rounded-lg text-xs hover:bg-[#2e5d95] transition">
             <span id="headerUserInitial" class="w-7 h-7 rounded-full bg-[#0070ba] text-white font-black flex items-center justify-center text-sm" aria-hidden="true"></span>
             <span><span id="headerUserName"></span> ▾</span>
