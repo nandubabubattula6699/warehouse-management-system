@@ -74,6 +74,12 @@ function renderAuthHeaderControls(data) {
   const user = data.user;
   if (!user) return;
 
+  // Dashboard header (desktop_header.js): name, role and Logout live in its user menu; empty menus are hidden.
+  if (window.DesktopHeader && document.getElementById("headerUserMenu")) {
+    window.DesktopHeader.setUser(user);
+    return;
+  }
+
   let bar = document.getElementById("warehouseAuthUserBar");
   if (!bar) {
     const header = document.querySelector("header");

@@ -18,69 +18,62 @@
   <!-- ================= WEB VIEW (1280x720 Clean Single-Screen Layout) ================= -->
   <div class="web-only flex flex-col min-h-screen lg:h-screen lg:overflow-hidden">
 
-    <!-- NetSuite Deep Navy Top Navigation Bar (Mobile Responsive) -->
+    <!-- NetSuite Deep Navy Top Navigation Bar: one line, text only. Menus: desktop_header.js. Who sees what: auth_client.js
+         (admin-only-control = ADMIN, supervisor-control = ADMIN or MANAGER); a menu with nothing visible is hidden. -->
     <header class="bg-[#173456] border-b-2 border-[#0070ba] px-3 sm:px-4 py-2 flex items-center justify-between gap-2 shrink-0 shadow-md z-30">
-      <div class="flex items-center gap-3">
-        <div class="bg-[#0070ba] text-white w-8 h-8 rounded-lg font-black flex items-center justify-center text-sm shrink-0 shadow-inner">
-          📦
+      <div class="flex items-center gap-3 shrink-0">
+        <div class="bg-[#0070ba] text-white w-8 h-8 rounded-lg font-black flex items-center justify-center text-sm shrink-0 shadow-inner" aria-label="Alexander Warehouse">
+          A
         </div>
       </div>
 
-      <!-- Right Controls: Admin & Manager Controls -->
-      <div class="flex items-center gap-2">
-        <a id="headerManageDataBtn" href="/manage" class="admin-only-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border border-[#3b669b] transition" title="Sheet Entry & Bulk Receiving">
-          <span>📋</span>
-          <span class="hidden md:inline">Sheet Entry</span>
-        </a>
+      <!-- Right Controls -->
+      <nav id="headerNav" class="flex items-center gap-3.5 whitespace-nowrap text-xs" aria-label="Main">
+        <a id="headerSpotsBtn" href="/locations" class="supervisor-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs border border-[#3b669b] transition" title="Part 2 spots: print location labels, add spots, switch spots off / on, download the layout">Spots</a>
 
-        <a id="headerStockScanBtn" href="/stock-scan" class="supervisor-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border border-[#3b669b] transition" title="Map or count a Part 2 location (scan the label)">
-          <span>📍</span>
-          <span class="hidden md:inline">Map / Count</span>
-        </a>
+        <a id="headerBoxesBtn" href="/boxes" class="supervisor-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs border border-[#3b669b] transition" title="Give the boxes on a Part 2 shelf their box number (LPN) and print box labels (4x2 or Avery 6240)">Label boxes</a>
 
-        <a id="headerSpotsBtn" href="/locations" class="supervisor-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border border-[#3b669b] transition" title="Part 2 spots: print location labels, add spots, switch spots off / on, download the layout">
-          <span>🗺️</span>
-          <span class="hidden md:inline">Spots</span>
-        </a>
+        <a id="headerActivityBtn" href="/activity" class="supervisor-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs border border-[#3b669b] transition" title="Who did what, when and on which device: spots, boxes, stock movements, people (read only, .xlsx download)">Activity</a>
 
-        <a id="headerBoxesBtn" href="/boxes" class="supervisor-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border border-[#3b669b] transition" title="Give the boxes on a Part 2 shelf their box number (LPN) and print box labels (4x2 or Avery 6240)">
-          <span>📦</span>
-          <span class="hidden md:inline">Label boxes</span>
-        </a>
+        <!-- Stock tools: Map / Count, Move, Add Stock, Sheet Entry -->
+        <div id="headerStockMenu" class="relative" data-dd style="display:none">
+          <button type="button" id="headerStockMenuBtn" data-dd-trigger aria-haspopup="true" aria-expanded="false" aria-controls="headerStockMenuList" class="bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs border border-[#3b669b] transition">Stock tools ▾</button>
+          <div id="headerStockMenuList" role="menu" data-dd-menu style="display:none" class="absolute right-0 mt-2 z-40 min-w-[11rem] flex-col py-1 bg-white border border-slate-200 rounded-lg shadow-lg text-sm text-slate-800">
+            <a id="headerStockScanBtn" href="/stock-scan" class="supervisor-control hidden px-3 py-2 hover:bg-slate-100 focus:bg-slate-100 focus:outline-none" role="menuitem" data-dd-item title="Map or count a Part 2 location (scan the label)">Map / Count</a>
+            <a id="headerMoveBtn" href="/move" class="supervisor-control hidden px-3 py-2 hover:bg-slate-100 focus:bg-slate-100 focus:outline-none" role="menuitem" data-dd-item title="Move boxes (LPN) to another Part 2 spot: scan the box, then the new spot">Move</a>
+            <button type="button" id="headerAddStockBtn" onclick="openAddLocationModal()" class="admin-only-control hidden text-left px-3 py-2 hover:bg-slate-100 focus:bg-slate-100 focus:outline-none" role="menuitem" data-dd-item>Add Stock</button>
+            <a id="headerManageDataBtn" href="/manage" class="admin-only-control hidden px-3 py-2 hover:bg-slate-100 focus:bg-slate-100 focus:outline-none" role="menuitem" data-dd-item title="Sheet Entry & Bulk Receiving">Sheet Entry</a>
+          </div>
+        </div>
 
-        <a id="headerMoveBtn" href="/move" class="supervisor-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border border-[#3b669b] transition" title="Move boxes (LPN) to another Part 2 spot: scan the box, then the new spot">
-          <span>🚚</span>
-          <span class="hidden md:inline">Move</span>
-        </a>
+        <!-- Admin: Give Access, Sessions, Audit -->
+        <div id="headerAdminMenu" class="relative" data-dd style="display:none">
+          <button type="button" id="headerAdminMenuBtn" data-dd-trigger aria-haspopup="true" aria-expanded="false" aria-controls="headerAdminMenuList" class="bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs border border-[#3b669b] transition">Admin ▾</button>
+          <div id="headerAdminMenuList" role="menu" data-dd-menu style="display:none" class="absolute right-0 mt-2 z-40 min-w-[11rem] flex-col py-1 bg-white border border-slate-200 rounded-lg shadow-lg text-sm text-slate-800">
+            <button type="button" id="headerGiveAccessBtn" onclick="openUserAccessModal()" class="admin-only-control hidden text-left px-3 py-2 hover:bg-slate-100 focus:bg-slate-100 focus:outline-none" role="menuitem" data-dd-item>Give Access</button>
+            <a id="headerSessionsBtn" href="/sessions" class="admin-only-control hidden px-3 py-2 hover:bg-slate-100 focus:bg-slate-100 focus:outline-none" role="menuitem" data-dd-item title="Who is signed in where, login history, worker badges, PINs and floor phones">Sessions</a>
+            <button type="button" id="headerAuditBtn" onclick="openModal('movementModal')" class="admin-only-control hidden text-left px-3 py-2 hover:bg-slate-100 focus:bg-slate-100 focus:outline-none" role="menuitem" data-dd-item title="Stock Movement Audit Trail">Audit</button>
+          </div>
+        </div>
 
-        <button id="headerGiveAccessBtn" onclick="openUserAccessModal()" class="admin-only-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border border-[#3b669b] transition">
-          <span>👥</span>
-          <span class="hidden md:inline">Give Access</span>
-        </button>
-
-        <a id="headerSessionsBtn" href="/sessions" class="admin-only-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border border-[#3b669b] transition" title="Who is signed in where, login history, worker badges, PINs and floor phones">
-          <span>🔑</span>
-          <span class="hidden md:inline">Sessions</span>
-        </a>
-
-        <button onclick="openModal('movementModal')" class="admin-only-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white border border-[#3b669b] px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition" title="Stock Movement Audit Trail">
-          <span>📜</span>
-          <span class="hidden md:inline">Audit</span>
-        </button>
-
-        <a id="headerActivityBtn" href="/activity" class="supervisor-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white font-semibold px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border border-[#3b669b] transition" title="Who did what, when and on which device: spots, boxes, stock movements, people (read only, .xlsx download)">
-          <span>📊</span>
-          <span class="hidden md:inline">Activity</span>
-        </a>
-
-        <button onclick="openAddLocationModal()" class="admin-only-control hidden bg-[#244b7a] hover:bg-[#2e5d95] text-white border border-[#3b669b] px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition">
-          <span>➕</span>
-          <span class="hidden md:inline">Add Stock</span>
-        </button>
-
-
-        <div id="warehouseAuthUserBar" class="flex items-center gap-2"></div>
-      </div>
+        <!-- Signed-in user (filled by auth_client.js -> DesktopHeader.setUser) -->
+        <div id="headerUserMenu" class="relative ml-2.5" data-dd style="display:none">
+          <button type="button" id="headerUserMenuBtn" data-dd-trigger aria-haspopup="true" aria-expanded="false" aria-controls="headerUserMenuList" class="flex items-center gap-1.5 text-white font-semibold pl-1 pr-2 py-1 rounded-lg text-xs hover:bg-[#2e5d95] transition">
+            <span id="headerUserInitial" class="w-7 h-7 rounded-full bg-[#0070ba] text-white font-black flex items-center justify-center text-sm" aria-hidden="true"></span>
+            <span><span id="headerUserName"></span> ▾</span>
+          </button>
+          <div id="headerUserMenuList" role="menu" data-dd-menu style="display:none" class="absolute right-0 mt-2 z-40 min-w-[13rem] flex-col py-1 bg-white border border-slate-200 rounded-lg shadow-lg text-sm text-slate-800">
+            <div class="px-3 pt-2 pb-2 border-b border-slate-200">
+              <div class="flex items-center gap-2">
+                <span id="headerUserMenuName" class="font-bold text-slate-900"></span>
+                <span id="headerUserRole" class="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 font-bold"></span>
+              </div>
+              <div class="text-xs text-slate-500 mt-0.5">Signed in on this PC</div>
+            </div>
+            <button type="button" id="headerLogoutBtn" onclick="logoutWarehouseUser()" class="text-left px-3 py-2 text-red-600 font-semibold hover:bg-red-50 focus:bg-red-50 focus:outline-none" role="menuitem" data-dd-item>Logout</button>
+          </div>
+        </div>
+      </nav>
     </header>
 
     <!-- Mobile Top Navigation Segment Control (Visible on Mobile Screens) -->
@@ -116,7 +109,6 @@
                 <span class="text-xs font-black uppercase tracking-wider text-white">Alexander Warehouse</span>
                 <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
               </div>
-              <div class="text-[11px] text-blue-100">50,000+ Sq Ft &bull; Lines 1–14 &amp; Rows 1–15</div>
             </div>
           </div>
           <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-[#0a213a] border border-[#38bdf8]/30 text-[#bae6fd]">
@@ -619,6 +611,7 @@
 
   <script src="/static/app.js?v=37.2"></script>
   <script src="/static/review_flags.js?v=1"></script>
-  <script src="/static/auth_client.js?v=37.1"></script>
+  <script src="/static/desktop_header.js?v=1"></script>
+  <script src="/static/auth_client.js?v=37.2"></script>
 </body>
 </html>

@@ -130,7 +130,7 @@ def test_badge_scanned_into_any_search_is_stopped_before_the_request():
     client = (STATIC / "auth_client.js").read_text(encoding="utf-8")
     assert 0 < client.index("/W[0-9]{20}/i.test(url)") < client.index("await originalFetch")
     for page in ("index.html", "manage.html"):
-        assert "auth_client.js?v=37.1" in (STATIC / page).read_text(encoding="utf-8")
+        assert "auth_client.js?v=37.2" in (STATIC / page).read_text(encoding="utf-8")
     assert "/static/loc.js?v=40" in (STATIC / "loc.html").read_text(encoding="utf-8")
 
 
